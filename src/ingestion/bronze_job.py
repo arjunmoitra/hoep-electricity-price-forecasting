@@ -25,8 +25,19 @@ that calls it and writes the result with Spark/Delta.
 """
 from __future__ import annotations
 
-import datetime as dt
+import pathlib as _pathlib
 import sys
+
+# Databricks runs this file directly as a workspace file (spark_python_task),
+# which does not reliably put the repo root on sys.path the way a package
+# install would. Without this, `from src.ingestion...` below fails on the
+# job even though it works fine locally and in CI (where pytest adds the
+# repo root itself). Must happen before any `from src...` import.
+_REPO_ROOT = _pathlib.Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+import datetime as dt
 
 from pyspark.sql import SparkSession
 from pyspark.sql.types import (

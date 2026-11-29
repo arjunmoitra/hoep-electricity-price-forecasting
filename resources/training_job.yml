@@ -45,7 +45,7 @@ resources:
         - task_key: train_models
           environment_key: training_env
           spark_python_task:
-            python_file: ./src/training/train_job.py
+            python_file: ../src/training/train_job.py
             parameters:
               - ${var.catalog}
               - ${var.silver_schema}

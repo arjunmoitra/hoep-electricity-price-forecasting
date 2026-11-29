@@ -15,7 +15,15 @@ Usage (as a Databricks job task):
 """
 from __future__ import annotations
 
+import pathlib as _pathlib
 import sys
+
+# See src/ingestion/bronze_job.py's identical block for why this is here:
+# Databricks runs this file as a standalone workspace file, which doesn't
+# reliably put the repo root on sys.path for the `from src...` imports below.
+_REPO_ROOT = _pathlib.Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import mlflow
 from mlflow import MlflowClient

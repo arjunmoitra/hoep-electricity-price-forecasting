@@ -18,7 +18,7 @@ resources:
       tasks:
         - task_key: bronze_realtime
           spark_python_task:
-            python_file: ./src/ingestion/bronze_job.py
+            python_file: ../src/ingestion/bronze_job.py
             parameters:
               - realtime_ontario_zonal_price
               - ${var.catalog}
@@ -26,7 +26,7 @@ resources:
 
         - task_key: bronze_predispatch
           spark_python_task:
-            python_file: ./src/ingestion/bronze_job.py
+            python_file: ../src/ingestion/bronze_job.py
             parameters:
               - predispatch_hourly_ontario_zonal_price
               - ${var.catalog}
@@ -34,7 +34,7 @@ resources:
 
         - task_key: bronze_dayahead
           spark_python_task:
-            python_file: ./src/ingestion/bronze_job.py
+            python_file: ../src/ingestion/bronze_job.py
             parameters:
               - dayahead_hourly_ontario_zonal_price
               - ${var.catalog}
@@ -42,7 +42,7 @@ resources:
 
         - task_key: bronze_demand
           spark_python_task:
-            python_file: ./src/ingestion/bronze_job.py
+            python_file: ../src/ingestion/bronze_job.py
             parameters:
               - demand
               - ${var.catalog}
@@ -52,7 +52,7 @@ resources:
           depends_on:
             - task_key: bronze_realtime
           spark_python_task:
-            python_file: ./src/silver/merge_job.py
+            python_file: ../src/silver/merge_job.py
             parameters:
               - realtime_ontario_zonal_price
               - ${var.catalog}
@@ -63,7 +63,7 @@ resources:
           depends_on:
             - task_key: bronze_predispatch
           spark_python_task:
-            python_file: ./src/silver/merge_job.py
+            python_file: ../src/silver/merge_job.py
             parameters:
               - predispatch_hourly_ontario_zonal_price
               - ${var.catalog}
@@ -74,7 +74,7 @@ resources:
           depends_on:
             - task_key: bronze_dayahead
           spark_python_task:
-            python_file: ./src/silver/merge_job.py
+            python_file: ../src/silver/merge_job.py
             parameters:
               - dayahead_hourly_ontario_zonal_price
               - ${var.catalog}
@@ -85,7 +85,7 @@ resources:
           depends_on:
             - task_key: bronze_demand
           spark_python_task:
-            python_file: ./src/silver/merge_job.py
+            python_file: ../src/silver/merge_job.py
             parameters:
               - demand
               - ${var.catalog}
