@@ -1,8 +1,10 @@
 # PLAN.md — HOEP Forecasting: Portfolio → Live Production System
 
-Status: Phase 1 (ingestion) and Phase 2 (training) built and pushed to `main`.
-Both GitHub Actions secrets are set. See "Phase 2 summary" at the bottom of
-this document for what to check before Phase 3.
+Status: Phase 1 (ingestion) and Phase 2 (training) deployed for real.
+`hoep_ingestion` (hourly) and `hoep_training` (weekly) are both live jobs in
+the Databricks workspace. See "Phase 2 summary" section 8.5 for the five
+deploy-time bugs found and fixed getting there, and section 8.7 for what to
+check before Phase 3.
 
 ---
 
@@ -436,16 +438,53 @@ project's own approach (its notebooks weren't unit tested either); the
 difference here is that the pieces where a bug would be silent and costly
 are now isolated into pure functions specifically so they could be.
 
-### 8.5 Known risk flagged, not resolved (I can't deploy to check it)
-`resources/training_job.yml` uses a serverless `environment` block with
-`environment_key` on a `spark_python_task` to get extra pip packages
-installed. I could not deploy this myself to confirm Free Edition's
-serverless environment support actually works this way for this task type —
-if `databricks bundle deploy` rejects the `environment_key` field, the fix is
-to switch `train_models` to a `notebook_task` with a `%pip install` cell
-instead, since notebook-task environments are more consistently supported
-across Databricks tiers. Flagging now so it's a five-minute fix if it comes
-up, not a mystery.
+### 8.5 Update: deployed for real, five more bugs found and fixed
+Both GitHub secrets were in place by the time this phase finished, so instead
+of leaving the `environment_key` question open, I pushed and watched GitHub
+Actions actually run `databricks bundle deploy -t prod` against your real
+workspace — the first time anything in this project has deployed for real.
+It failed five times in a row, each time on something only a live API call
+could have caught, each fixed and redeployed immediately:
+
+1. **Bundle file paths were wrong for both jobs, since Phase 1.** A
+   `python_file` path in a bundle resource YAML resolves relative to that
+   YAML file, not the repo root, so `./src/ingestion/bronze_job.py` written
+   inside `resources/ingestion_job.yml` was actually pointing at the
+   nonexistent `resources/src/ingestion/bronze_job.py`. This bug was in
+   Phase 1's ingestion job the whole time — it simply never got far enough
+   to be caught until the secrets existed. Fixed to `../src/...` throughout.
+2. **The `prod` target needed a pinned `workspace.root_path`** — Databricks
+   requires this for any production-mode target, so a deploy always lands in
+   one place. Used the path Databricks' own error message suggested.
+3. **Every ingestion task needed an explicit `environment_key`, even with no
+   extra pip packages.** Omitting a cluster spec does not implicitly mean
+   "use serverless" the way Phase 1's own comment assumed — it's a
+   deploy-time validation error. Added a minimal `ingestion_env` (no
+   dependencies — `bronze_job.py`/`merge_job.py` only need pyspark and the
+   standard library) and wired it onto all 8 ingestion tasks. This confirms
+   the training job's `environment_key` approach (the thing I'd flagged as
+   an unconfirmed risk) was the right mechanism all along — serverless
+   environments on `spark_python_task` do work, they're just mandatory, not
+   optional.
+4. **The weekly training job's cron expression was invalid Quartz syntax** —
+   Quartz requires day-of-month to be `?` when day-of-week is a specific
+   value, not `*`. Fixed `"0 30 6 * * MON"` to `"0 30 6 ? * MON"`.
+5. Also caught and fixed while smoke-testing the training code locally
+   before any of this (not a deploy failure, but found the same way — by
+   actually running it instead of only reasoning about it): MLflow's newer
+   default serialization formats for sklearn and PyTorch models both refused
+   to save without explicit format overrides (section 8.3.1).
+
+**None of this touched the actual data or model logic** — every failure was
+in the deployment plumbing (bundle paths, workspace config, environment
+declarations, cron syntax), not in `src/features/`, `src/training/`, or the
+Phase 1 ingestion/parsing code, which is exactly why Phase 1's own 26 tests
+and Phase 2's 22 new ones kept passing the whole time. The catalog name
+assumption (`workspace`) was also confirmed correct in the same run — no
+fix needed there.
+
+**Result: `hoep_ingestion` (hourly) and `hoep_training` (weekly, Mondays
+06:30 UTC) are both live jobs in your Databricks workspace right now.**
 
 ### 8.6 Short-history caveat (expected to improve on its own)
 As of today the live series only goes back to roughly when Phase 1 started
@@ -464,11 +503,14 @@ just something to expect and not be alarmed by in the first few runs.
 1. Pull and skim `src/features/engineering.py` and `tests/test_leakage.py` —
    this is the part most load-bearing for whether the eventual RMSE numbers
    mean anything.
-2. Once Phase 3's promotion job exists and the training job has actually run
-   against live data a few times, watch for the "skip GRU" message in job
-   logs (section 8.6) — it should disappear on its own as history accumulates.
-3. If deploy fails specifically on the `environment_key` field (section 8.5),
-   tell me and I'll switch that one task to a notebook-based environment.
+2. In the Databricks UI, confirm `hoep_ingestion` and `hoep_training` show up
+   under **Workflows** and that `hoep_ingestion`'s next scheduled run (within
+   the hour) actually succeeds against live data, not just that it deployed.
+3. Once the training job has actually run against live data a few times,
+   watch for the "skip GRU" message in job logs (section 8.6) — it should
+   disappear on its own as history accumulates.
+4. Check **Catalog → `workspace` → `models`** after the training job's first
+   run for two registered models per horizon class with a `challenger` alias.
 
 Say go and I'll start **Phase 3** (the promotion rule: a challenger replaces
 the champion only if it beats both the champion and the IESO predispatch
