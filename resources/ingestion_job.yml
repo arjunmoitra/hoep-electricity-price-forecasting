@@ -6,6 +6,10 @@ resources:
         Hourly: fetch new IESO files for each report into bronze, then parse
         and merge into silver. No cluster spec on any task -- Free Edition
         serverless is the only compute Databricks will offer here anyway.
+        Every task still needs an explicit serverless environment, though --
+        omitting both a cluster spec AND an environment isn't "use serverless
+        by default", it's a deploy-time validation error (found the hard way
+        on the first real deploy attempt, see PLAN.md Phase 2 section).
       schedule:
         quartz_cron_expression: "0 5 * * * ?" # :05 past every hour, UTC
         timezone_id: UTC
@@ -15,8 +19,17 @@ resources:
         on_failure:
           - ${var.notification_email}
 
+      environments:
+        - environment_key: ingestion_env
+          spec:
+            client: "1"
+            # bronze_job.py/merge_job.py only need pyspark (already in the
+            # serverless base image) and the standard library -- no extra
+            # pip dependencies to declare here, unlike the training job.
+
       tasks:
         - task_key: bronze_realtime
+          environment_key: ingestion_env
           spark_python_task:
             python_file: ../src/ingestion/bronze_job.py
             parameters:
@@ -25,6 +38,7 @@ resources:
               - ${var.bronze_schema}
 
         - task_key: bronze_predispatch
+          environment_key: ingestion_env
           spark_python_task:
             python_file: ../src/ingestion/bronze_job.py
             parameters:
@@ -33,6 +47,7 @@ resources:
               - ${var.bronze_schema}
 
         - task_key: bronze_dayahead
+          environment_key: ingestion_env
           spark_python_task:
             python_file: ../src/ingestion/bronze_job.py
             parameters:
@@ -41,6 +56,7 @@ resources:
               - ${var.bronze_schema}
 
         - task_key: bronze_demand
+          environment_key: ingestion_env
           spark_python_task:
             python_file: ../src/ingestion/bronze_job.py
             parameters:
@@ -51,6 +67,7 @@ resources:
         - task_key: silver_realtime
           depends_on:
             - task_key: bronze_realtime
+          environment_key: ingestion_env
           spark_python_task:
             python_file: ../src/silver/merge_job.py
             parameters:
@@ -62,6 +79,7 @@ resources:
         - task_key: silver_predispatch
           depends_on:
             - task_key: bronze_predispatch
+          environment_key: ingestion_env
           spark_python_task:
             python_file: ../src/silver/merge_job.py
             parameters:
@@ -73,6 +91,7 @@ resources:
         - task_key: silver_dayahead
           depends_on:
             - task_key: bronze_dayahead
+          environment_key: ingestion_env
           spark_python_task:
             python_file: ../src/silver/merge_job.py
             parameters:
@@ -84,6 +103,7 @@ resources:
         - task_key: silver_demand
           depends_on:
             - task_key: bronze_demand
+          environment_key: ingestion_env
           spark_python_task:
             python_file: ../src/silver/merge_job.py
             parameters:
