@@ -38,3 +38,10 @@ targets:
     default: true
   prod:
     mode: production
+    # A production-mode target must pin its own workspace path so a deploy
+    # always lands in exactly one place rather than wherever whoever last ran
+    # `databricks bundle deploy` happened to be. CD always deploys as Arjun
+    # (the owner of the DATABRICKS_TOKEN secret), so this is pinned to his
+    # workspace user folder rather than a shared/service location.
+    workspace:
+      root_path: /Workspace/Users/arjunmoitra62@gmail.com/.bundle/${bundle.name}/${bundle.target}
