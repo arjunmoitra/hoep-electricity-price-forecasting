@@ -21,7 +21,10 @@ resources:
         better model per horizon to Unity Catalog under the "challenger"
         alias. Does not promote a challenger to champion -- that is Phase 3.
       schedule:
-        quartz_cron_expression: "0 30 6 * * MON" # 06:30 UTC every Monday
+        # Quartz cron (not standard cron): when day-of-week is a specific
+        # value, day-of-month must be "?", not "*" -- Databricks' validator
+        # rejected "0 30 6 * * MON" for exactly this (see PLAN.md Phase 2).
+        quartz_cron_expression: "0 30 6 ? * MON" # 06:30 UTC every Monday
         timezone_id: UTC
         pause_status: UNPAUSED
 
