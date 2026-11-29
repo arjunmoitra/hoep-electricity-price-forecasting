@@ -4,3 +4,5 @@ __pycache__/
 .databrickscfg
 .venv/
 *.egg-info/
+mlruns/
+mlflow.db

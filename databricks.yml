@@ -20,6 +20,11 @@ variables:
     default: bronze
   silver_schema:
     default: silver
+  models_schema:
+    default: models
+  mlflow_experiment_path:
+    description: Workspace path for the training MLflow experiment.
+    default: /Shared/hoep-pipeline/ontario_zonal_price_forecasting
   notification_email:
     description: Email for job-failure notifications (Phase 5). Set per target.
     default: ""

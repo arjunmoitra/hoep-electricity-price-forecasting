@@ -1,8 +1,8 @@
 # PLAN.md — HOEP Forecasting: Portfolio → Live Production System
 
-Status: Phase 1 (ingestion) complete, pushed to `main`, parsers verified against
-real IESO files. Waiting on two GitHub Actions secrets before CD can actually
-deploy -- see "Phase 1 summary" at the bottom of this document.
+Status: Phase 1 (ingestion) and Phase 2 (training) built and pushed to `main`.
+Both GitHub Actions secrets are set. See "Phase 2 summary" at the bottom of
+this document for what to check before Phase 3.
 
 ---
 
@@ -319,7 +319,158 @@ needed no changes — confirmed correct against the real file's header row.
 3. Everything else from Phase 0's action list is resolved — nothing else
    pending from you right now beyond the three items above.
 
-**Phase 1 is now complete.** Ready for Phase 2 (training) once you've added the
-two secrets and confirmed the catalog name — or just say go and I'll proceed
-with the `workspace` catalog assumption and flag it again if deploy fails on
-that specific point.
+**Phase 1 is now complete.**
+
+---
+
+## 8. Phase 2 summary (training)
+
+### 8.1 Bug found and fixed before training could trust the data: demand ingestion was going stale
+While building the training job I found that `bronze_job.py` and `merge_job.py`
+both treated "already have this filename" as "already ingested." That's safe
+for every versioned report (a revision always gets its own `_vN` filename),
+but Demand (`PUB_Demand_<year>.csv`) is **one file per year that IESO appends
+to continuously** — the filename never changes while the content grows all
+year. Once ingested once, it would never have been re-fetched or
+re-processed again, and `silver.demand_hourly` would have silently stopped
+updating after day one, with no error anywhere to notice it by. Fixed both
+layers:
+- `bronze_job.py` always refetches the current year's demand file regardless
+  of whether that filename is already in bronze.
+- `merge_job.py`'s "already processed" marker is now keyed on
+  `(source_filename, fetched_at)` instead of filename alone, so each distinct
+  fetch of the growing file gets parsed and merged on its own.
+
+This was caught and fixed in development, before any training ran against
+the data — not something discovered after the fact in production.
+
+### 8.2 Two changes from the original project, both disclosed rather than silent
+1. **Generation-by-fuel-type features dropped** (`nuclear`, `gas`, `hydro`,
+   `wind`, `solar`, `biofuel`). Phase 1 ingestion only built bronze/silver
+   tables for price and demand — there is no generation feed in this system.
+   Adding one (a 5th IESO report + parser + bronze/silver tables) is real,
+   doable future work, not something to fake. `tests/test_leakage.py` has a
+   standing test that fails loudly if these ever get added back to the
+   feature list without the ingestion to support them.
+2. **Demand lagged by 1 hour, never same-hour** — this is the resolution to
+   the leakage risk flagged in section 1.4. IESO's Demand CSV has no
+   per-row publish timestamp to check, so rather than assume same-hour
+   demand is available at forecast time, the feature set only ever uses
+   `market_demand_lag_1` / `ontario_demand_lag_1`. This removes the risk by
+   construction instead of by assumption. `tests/test_leakage.py` proves it
+   holds, using a sentinel series where each value encodes its own hour
+   index so "did this feature see data from hour i or later" can be checked
+   exactly rather than inferred.
+
+### 8.3 What got built
+- `src/features/engineering.py` — lags (1, 2, 3, 24, 168), rolling stats
+  (24h/168h mean/std), calendar features for the **target** hour (known in
+  advance, not leakage), demand lag-1 features. Pure pandas, no Spark.
+- `src/features/splits.py` — chronological train/val/test split by fraction
+  of available history, not fixed calendar dates. The original project had
+  two full years to split on fixed dates (train ≤ Dec 2024, val Q1 2025,
+  test Apr 2025); our live series only goes back to when our own ingestion
+  started (~July/August 2026, per section 2), so a fraction-based split is
+  the only one that makes sense until there's enough history to fix dates
+  meaningfully.
+- `src/training/dataset.py` — ties features + splits into one
+  `HorizonDataset` per horizon for the ML (Random Forest) path.
+- `src/training/sequences.py` — the GRU's windowing logic
+  (`create_sequences` / `create_sequences_with_context`), ported faithfully
+  from `notebooks/03_feature_engineering.ipynb`, as pure numpy with no torch
+  dependency so it's unit tested directly.
+- `src/training/random_forest.py` — grid search (same grid as the original:
+  `n_estimators`, `max_depth`, `min_samples_leaf`, `max_features`), retrain
+  winner on train+val, score on test, log params/metrics/forecast-vs-actual
+  plot/model to MLflow.
+- `src/training/gru.py` — GRU (same architecture as the original:
+  single-layer GRU, dropout, Adam, early stopping), but with a real small
+  grid (2 configs) instead of the original's grid-of-one, and retrained on
+  train+val before the final test score (the original's own code for this
+  was written but commented out — see section 1.3 — so its reported GRU
+  numbers used less data than Random Forest's; fixed here for both models).
+- `src/training/train_job.py` — job entrypoint: reads the silver tables,
+  trains both models for horizons 1–3, picks whichever has the lower test
+  RMSE per horizon, registers that model to Unity Catalog under the
+  **`challenger`** alias. Does **not** decide whether a challenger replaces
+  the champion — that comparison against both the current champion and the
+  IESO predispatch benchmark is Phase 3, by design (phase-gated per your
+  original instructions).
+- `resources/training_job.yml` — weekly job (Mondays 06:30 UTC), one
+  serverless task with a declared `environment` block for the extra pip
+  packages (`torch`, `mlflow`, `scikit-learn`, `pandas`, `numpy`,
+  `matplotlib`) that aren't in the base serverless image.
+- `resources/schemas.yml` — added a `models` schema for the Unity Catalog
+  registry entries.
+- 22 new tests (70 total), all pure Python/pandas/numpy, no Spark/torch/MLflow
+  dependency, so they run in plain CI exactly like Phase 1's. Two of them
+  (`tests/test_leakage.py`) are specifically the leakage proof this phase
+  promised — they use a sentinel series (price/demand value == its own hour
+  index) so "did a feature see data from the forecast-origin hour or later"
+  is checked by exact value, not inferred from eyeballing output.
+
+### 8.3.1 Two more bugs caught by manually smoke-testing the training code end to end
+Since `train_random_forest`/`train_gru`/registration can't be exercised by
+plain CI (section 8.4), I ran them once by hand against synthetic data with
+a local MLflow store before calling this phase done, and that caught two
+real bugs that pure unit tests wouldn't have:
+- `mlflow.sklearn.log_model` on a recent MLflow version defaults to a
+  safety-hardened `skops` serialization format that refuses to load a
+  Random Forest's internal tree structure without an explicit trust list.
+  Fixed by pinning `serialization_format="pickle"` for a model we trained
+  ourselves in the same run.
+- `mlflow.pytorch.log_model` similarly defaults to a `pt2` (traced-graph)
+  format that needs a representative input example to trace through. Fixed
+  the same way, with `serialization_format="pickle"`.
+Both would otherwise have only shown up the first time the real training job
+ran on Databricks — exactly the kind of thing worth catching now instead.
+
+### 8.4 What is NOT unit tested, and why
+`src/training/random_forest.py`, `src/training/gru.py`, and
+`src/training/train_job.py` need scikit-learn, torch, and mlflow, and they
+run against real Spark tables and real Databricks compute — none of which
+plain CI has or should have. Everything underneath them that actually
+matters for correctness (features, leakage, dataset splitting, GRU
+windowing, metrics) is pure and IS tested. This mirrors the original
+project's own approach (its notebooks weren't unit tested either); the
+difference here is that the pieces where a bug would be silent and costly
+are now isolated into pure functions specifically so they could be.
+
+### 8.5 Known risk flagged, not resolved (I can't deploy to check it)
+`resources/training_job.yml` uses a serverless `environment` block with
+`environment_key` on a `spark_python_task` to get extra pip packages
+installed. I could not deploy this myself to confirm Free Edition's
+serverless environment support actually works this way for this task type —
+if `databricks bundle deploy` rejects the `environment_key` field, the fix is
+to switch `train_models` to a `notebook_task` with a `%pip install` cell
+instead, since notebook-task environments are more consistently supported
+across Databricks tiers. Flagging now so it's a five-minute fix if it comes
+up, not a mystery.
+
+### 8.6 Short-history caveat (expected to improve on its own)
+As of today the live series only goes back to roughly when Phase 1 started
+ingesting (~July/August 2026 per section 2) — a few months of hourly data.
+The GRU needs a 168-hour (one week) lookback window per training example, so
+with only a few months of history, train/val/test together give it a few
+hundred to low-thousands of usable windows — enough to train, not enough to
+be confident in yet. `train_gru` raises a clear, caught exception (not a
+silent bad model) if there isn't even enough history for one window at a
+given horizon, and `train_job.py` falls back to Random Forest alone for that
+horizon when that happens. This should resolve itself within a few weeks as
+the weekly retraining job accumulates more live history — nothing to fix,
+just something to expect and not be alarmed by in the first few runs.
+
+### 8.7 What to check
+1. Pull and skim `src/features/engineering.py` and `tests/test_leakage.py` —
+   this is the part most load-bearing for whether the eventual RMSE numbers
+   mean anything.
+2. Once Phase 3's promotion job exists and the training job has actually run
+   against live data a few times, watch for the "skip GRU" message in job
+   logs (section 8.6) — it should disappear on its own as history accumulates.
+3. If deploy fails specifically on the `environment_key` field (section 8.5),
+   tell me and I'll switch that one task to a notebook-based environment.
+
+Say go and I'll start **Phase 3** (the promotion rule: a challenger replaces
+the champion only if it beats both the champion and the IESO predispatch
+benchmark on RMSE, every decision logged to `promotion_log`, first model
+becomes champion only if it beats predispatch).

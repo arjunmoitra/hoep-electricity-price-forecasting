@@ -16,7 +16,15 @@ jobs:
           python-version: "3.11"
 
       - name: Install test dependencies
-        run: pip install pytest
+        run: pip install pytest pandas numpy
+        # mlflow/torch/scikit-learn (src/training/random_forest.py,
+        # src/training/gru.py, src/training/train_job.py) are deliberately
+        # NOT installed here. Those modules run inside the Databricks job
+        # against real data and real compute, which CI can't provide anyway,
+        # so they aren't imported by anything under tests/. Everything they
+        # depend on that matters for correctness -- feature engineering, the
+        # leakage test, dataset splitting, GRU sequence windowing, metrics --
+        # is pure Python/pandas/numpy and IS covered here.
 
       - name: Run unit tests
         run: python -m pytest tests/ -v

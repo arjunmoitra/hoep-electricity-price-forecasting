@@ -3,8 +3,13 @@ Databricks job entrypoint: bronze (raw files) -> silver (clean hourly rows).
 
 For each report:
   1. Read bronze rows not yet processed into silver (anti-join on
-     source_filename against a `_silver_processed_files` marker table, so
-     reruns are idempotent at the file level).
+     (source_filename, fetched_at) against a `_silver_processed_files` marker
+     table, so reruns are idempotent at the bronze-row level). We key on the
+     pair rather than filename alone because Demand's bronze table can hold
+     several rows with the *same* filename and different `fetched_at` values
+     (bronze_job.py always refetches the current year's growing file) -- each
+     of those is a distinct snapshot of the file and needs to be parsed and
+     merged on its own.
   2. Parse each row's raw_content with the matching parser from
      src/ingestion/parsers.py.
   3. For realtime and day-ahead: collapse to one row per
@@ -74,13 +79,12 @@ def _unprocessed_bronze_rows(spark, report: str, catalog: str, bronze_schema: st
         # `report` always comes from our own fixed REPORT_CONFIGS keys (see
         # ieso_source.py), never from external input, so plain string
         # formatting here is safe -- not building SQL from untrusted data.
-        processed = spark.table(marker_table).filter(f"report = '{report}'")
-        filenames = {r["source_filename"] for r in processed.select("source_filename").collect()}
+        processed = spark.table(marker_table).filter(f"report = '{report}'").select(
+            "source_filename", "fetched_at"
+        )
     except Exception:
-        filenames = set()
-    if filenames:
-        bronze_df = bronze_df.filter(~bronze_df.source_filename.isin(filenames))
-    return bronze_df
+        return bronze_df
+    return bronze_df.join(processed, on=["source_filename", "fetched_at"], how="left_anti")
 
 
 def run(report: str, catalog: str, bronze_schema: str = "bronze", silver_schema: str = "silver") -> dict:
@@ -95,7 +99,7 @@ def run(report: str, catalog: str, bronze_schema: str = "bronze", silver_schema:
 
     parsed_rows: list[dict] = []
     parse_errors: list[tuple[str, str]] = []
-    processed_filenames: list[str] = []
+    processed_keys: list[tuple[str, dt.datetime]] = []
     for brow in bronze_rows:
         try:
             out = parser(brow["raw_content"], brow["source_filename"])
@@ -105,7 +109,7 @@ def run(report: str, catalog: str, bronze_schema: str = "bronze", silver_schema:
         for r in out:
             r["version"] = brow["version"]
         parsed_rows.extend(out)
-        processed_filenames.append(brow["source_filename"])
+        processed_keys.append((brow["source_filename"], brow["fetched_at"]))
 
     if parse_errors:
         print(f"[{report}] {len(parse_errors)} files failed to parse:")
@@ -140,7 +144,7 @@ def run(report: str, catalog: str, bronze_schema: str = "bronze", silver_schema:
                     f"out_of_range={len(qr.out_of_range_rows)}"
                 )
 
-    _mark_processed(spark, catalog, silver_schema, report, processed_filenames)
+    _mark_processed(spark, catalog, silver_schema, report, processed_keys)
 
     print(f"[{report}] merged {len(parsed_rows)} rows into {silver_table}")
     return {"parsed_rows": len(parsed_rows), "parse_errors": len(parse_errors)}
@@ -176,12 +180,17 @@ def _merge_into(spark, table: str, rows: list[dict], merge_keys: tuple[str, ...]
     )
 
 
-def _mark_processed(spark, catalog: str, silver_schema: str, report: str, filenames: list[str]) -> None:
-    if not filenames:
+def _mark_processed(
+    spark, catalog: str, silver_schema: str, report: str, keys: list[tuple[str, dt.datetime]]
+) -> None:
+    if not keys:
         return
     marker_table = _processed_marker_table(catalog, silver_schema)
     now = dt.datetime.utcnow()
-    rows = [Row(report=report, source_filename=fn, processed_at=now) for fn in filenames]
+    rows = [
+        Row(report=report, source_filename=fn, fetched_at=fetched_at, processed_at=now)
+        for fn, fetched_at in keys
+    ]
     df = spark.createDataFrame(rows)
     df.write.format("delta").mode("append").saveAsTable(marker_table)
 

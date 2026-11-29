@@ -16,3 +16,8 @@ resources:
       name: ${var.silver_schema}
       catalog_name: ${var.catalog}
       comment: Cleaned, deduplicated hourly price/demand series plus data quality log.
+
+    models:
+      name: ${var.models_schema}
+      catalog_name: ${var.catalog}
+      comment: Unity Catalog model registry entries for the GRU and Random Forest forecasters, MLflow run metadata.

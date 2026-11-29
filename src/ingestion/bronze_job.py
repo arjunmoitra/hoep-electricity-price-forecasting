@@ -9,6 +9,13 @@ duplicates a row. The *content* of a given filename on IESO's site is
 immutable once published -- revisions get their own `_vN` filename -- so
 "already have this filename" is a safe definition of "already ingested".
 
+Exception: Demand (`key_kind == "year"`) is one file per calendar year that
+IESO appends to continuously all year -- the filename never changes while the
+content grows. "Already have this filename" is therefore NOT safe for the
+current year's file: we always refetch it, every run, so new hours that
+landed since the last fetch are picked up. A past year's file, once that year
+has ended, is immutable like everything else and is only fetched once.
+
 Usage (as a Databricks job task):
     python bronze_job.py <report_key> <catalog> [schema]
 
@@ -63,7 +70,20 @@ def run(report: str, catalog: str, schema: str = "bronze") -> int:
         # table doesn't exist yet -- first run for this report.
         existing = set()
 
-    new_files = [f for f in remote_files if f.filename not in existing]
+    cfg = REPORT_CONFIGS[report]
+    current_year = str(dt.datetime.utcnow().year)
+
+    def _needs_fetch(rf) -> bool:
+        if rf.filename not in existing:
+            return True
+        if cfg["key_kind"] == "year" and rf.key == current_year:
+            # see module docstring: the current year's demand file keeps
+            # growing under the same filename, so having fetched it before
+            # does not mean we have everything in it now.
+            return True
+        return False
+
+    new_files = [f for f in remote_files if _needs_fetch(f)]
     if not new_files:
         print(f"[{report}] no new files (checked {len(remote_files)}, all already ingested)")
         return 0

@@ -1,0 +1,53 @@
+# Weekly GRU + Random Forest training job (Phase 2).
+#
+# Serverless Python tasks need extra packages (torch, mlflow, scikit-learn)
+# that aren't in the base serverless image, so this job declares a serverless
+# "environment" with its own pip dependencies and points the task at it.
+# I could not deploy this myself to confirm Free Edition's serverless
+# environment support behaves exactly this way for a spark_python_task (see
+# PLAN.md Phase 2 section) -- if `databricks bundle deploy` rejects the
+# `environment_key` field on this task type, the fallback is to switch
+# `train_models` to a `notebook_task` that runs a one-cell `%pip install`
+# before calling src/training/train_job.py, since notebook-task environments
+# are more consistently supported. Flagging this now so it's a five-minute
+# fix, not a mystery, if deploy fails here.
+resources:
+  jobs:
+    hoep_training:
+      name: hoep-training-gru-rf
+      description: >
+        Weekly: train GRU and Random Forest for horizons 1-3 on the silver
+        Ontario Zonal Price / Demand tables, log to MLflow, register the
+        better model per horizon to Unity Catalog under the "challenger"
+        alias. Does not promote a challenger to champion -- that is Phase 3.
+      schedule:
+        quartz_cron_expression: "0 30 6 * * MON" # 06:30 UTC every Monday
+        timezone_id: UTC
+        pause_status: UNPAUSED
+
+      email_notifications:
+        on_failure:
+          - ${var.notification_email}
+
+      environments:
+        - environment_key: training_env
+          spec:
+            client: "1"
+            dependencies:
+              - torch
+              - mlflow
+              - scikit-learn
+              - pandas
+              - numpy
+              - matplotlib
+
+      tasks:
+        - task_key: train_models
+          environment_key: training_env
+          spark_python_task:
+            python_file: ./src/training/train_job.py
+            parameters:
+              - ${var.catalog}
+              - ${var.silver_schema}
+              - ${var.models_schema}
+              - ${var.mlflow_experiment_path}
