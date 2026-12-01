@@ -1,10 +1,12 @@
 # PLAN.md — HOEP Forecasting: Portfolio → Live Production System
 
-Status: Phase 1 (ingestion) and Phase 2 (training) deployed for real.
-`hoep_ingestion` (hourly) and `hoep_training` (weekly) are both live jobs in
-the Databricks workspace. See "Phase 2 summary" section 8.5 for the five
-deploy-time bugs found and fixed getting there, and section 8.7 for what to
-check before Phase 3.
+Status: Phase 1 (ingestion), Phase 2 (training), and Phase 3 (promotion)
+built and pushed. `hoep_ingestion` (hourly) and `hoep_training` (weekly) are
+both live jobs in the Databricks workspace; `hoep_training` now has a second
+task, `promote_models`, that runs after training. See "Phase 2 summary"
+section 8.5 for the five deploy-time bugs found getting that far, and
+"Phase 3 summary" section 9 for what got built and what to check before
+Phase 4.
 
 ---
 
@@ -512,7 +514,116 @@ just something to expect and not be alarmed by in the first few runs.
 4. Check **Catalog → `workspace` → `models`** after the training job's first
    run for two registered models per horizon class with a `challenger` alias.
 
-Say go and I'll start **Phase 3** (the promotion rule: a challenger replaces
-the champion only if it beats both the champion and the IESO predispatch
-benchmark on RMSE, every decision logged to `promotion_log`, first model
-becomes champion only if it beats predispatch).
+## 9. Phase 3 summary (promotion)
+
+### 9.1 Bug found before promotion logic could be built on top of it
+
+`src/silver/merge_job.py` documented, back in Phase 1, that the predispatch
+table's merge key includes `published_at` so a later phase could compare our
+forecast to the predispatch value that was actually available before
+delivery. Nothing ever set that field on parsed rows. The first time a
+predispatch file was processed, the `MERGE INTO` (built dynamically from
+`df.columns`) would have referenced a column that did not exist and failed
+outright. This was dormant, not yet confirmed to have actually crashed a
+live run, found by reading the code while designing the promotion
+benchmark, not by an observed failure.
+
+Fixed by setting `published_at` to our own bronze `fetched_at` (the hour our
+ingestion job pulled that specific predispatch file). This is a proxy, not
+IESO's real publish instant: predispatch filenames carry only a calendar
+date, no finer timestamp, so there is no way to recover the true publish
+time from the source data. The proxy is accurate to within about an hour,
+which matches the hourly cadence everywhere else in this system. Also added
+`spark.databricks.delta.schema.autoMerge.enabled` to the merge helper so a
+newly-populated column like this one does not make `MERGE INTO` fail against
+a table that already exists without it.
+
+### 9.2 The predispatch benchmark, and why it is honest
+
+`src/promotion/benchmark.py` computes RMSE and MAE for IESO's own predispatch
+forecast over a given window, so a challenger can be judged against it on
+equal footing. The part worth being explicit about: for each target hour, it
+only considers a predispatch value whose `published_at` is strictly before
+that hour's forecast origin (`target_hour - horizon`). A predispatch value
+published after the origin is excluded even if it happens to be more
+accurate, because our own model could not have seen it either. Using the
+most-recent predispatch revision instead would flatter predispatch's
+apparent accuracy with information neither forecaster had at the time, which
+would make the whole comparison meaningless. `tests/test_benchmark.py` has a
+test that proves this directly: a later, closer predispatch publication is
+present in the fixture data and is still excluded.
+
+Target hours with no qualifying predispatch publication are skipped and
+counted separately (`n_unmatched`) rather than filled in or guessed at —
+also directly tested.
+
+### 9.3 The promotion rule itself
+
+`src/promotion/decision.py` holds `decide_promotion()`, a pure function
+(challenger RMSE, champion RMSE or None, predispatch benchmark RMSE in,
+a decision out) with no MLflow or Spark dependency, so the rule itself is
+unit tested independently of the plumbing around it. The rule, matching the
+original spec: a challenger is promoted only if it beats both the current
+champion and the predispatch benchmark on RMSE. If there is no champion yet
+for that horizon, the challenger becomes champion only if it beats
+predispatch, since there is nothing else to compare it to. If the
+predispatch benchmark could not be computed at all (no matched hours in the
+window), nothing is promoted. `tests/test_decision.py` covers all of these
+paths, including the two "beats one but not the other" cases.
+
+`src/promotion/promote_job.py` is the orchestration layer: for each horizon,
+it reads the challenger's and champion's `test_rmse` and test window off
+their MLflow runs (via the model registry aliases), computes the predispatch
+benchmark over that exact window, calls `decide_promotion()`, flips the
+`champion` alias if promoted, and appends one row per horizon to
+`silver.promotion_log` regardless of outcome (so "we decided not to promote"
+is as visible as "we did"). It is wired into the existing weekly
+`hoep_training` job as a second task, `promote_models`, depending on
+`train_models`, rather than a separate job, so there is no risk of the two
+drifting out of schedule with each other.
+
+To make the test window comparable, `src/training/random_forest.py` and
+`src/training/gru.py` now log `test_window_start`/`test_window_end` as ISO
+timestamp params (replacing random_forest.py's old combined `data_window`
+string, which was not machine-parseable) so the promotion job can compute
+the predispatch benchmark over precisely the window each model was
+evaluated on.
+
+### 9.4 A limitation, disclosed rather than hidden
+
+The challenger-vs-champion half of the comparison is not perfectly
+apples-to-apples. The champion's `test_rmse` was computed whenever it was
+last trained, on an earlier and shorter test window; the challenger's is
+computed now, on the latest retrain's newer and longer window. Electricity
+price volatility is not constant across periods, so two RMSEs from two
+different windows are not a perfectly fair comparison, even though both are
+genuine out-of-sample test metrics from the same kind of evaluation.
+
+This is standard practice for a weekly shadow-retrain-vs-recorded-baseline
+setup and is not being treated as good enough to leave unaddressed forever:
+once Phase 4's forecasts table exists (every model's prediction for every
+hour, win or lose), Phase 5's rolling monitoring can score every live
+candidate against the exact same rolling window, which is the real fix. The
+predispatch half of the comparison does not have this problem: it is always
+computed over the challenger's own test window specifically, so at least
+that half of the rule is airtight today.
+
+### 9.5 What to check
+
+1. `hoep_training`'s next scheduled run (Monday 06:30 UTC) should now show
+   two tasks in the Databricks UI under **Workflows**: `train_models` then
+   `promote_models`.
+2. After that run, check **Catalog → `workspace` → `silver` →
+   `promotion_log`** exists and has one row per horizon, with a `reason`
+   column that reads clearly even without digging into the code.
+3. For any horizon with no champion yet, confirm its `promoted` column is
+   `true` only if `predispatch_benchmark_rmse` is a real number greater than
+   `challenger_test_rmse` in that row (not promoted if the benchmark RMSE is
+   null/NaN, meaning no predispatch data matched the window).
+4. `n_unmatched` hours being nonzero in early runs is expected and not a bug
+   — the live predispatch history is short, same short-history caveat as
+   section 8.6.
+
+Say go and I'll start **Phase 4** (the forecasts table), after first walking
+through the hourly-vs-daily-batch scoring tradeoff so you can choose before I
+build it.

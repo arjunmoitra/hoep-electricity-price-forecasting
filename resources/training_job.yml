@@ -19,7 +19,10 @@ resources:
         Weekly: train GRU and Random Forest for horizons 1-3 on the silver
         Ontario Zonal Price / Demand tables, log to MLflow, register the
         better model per horizon to Unity Catalog under the "challenger"
-        alias. Does not promote a challenger to champion -- that is Phase 3.
+        alias. Then (Phase 3) decide per horizon whether that challenger
+        should become champion: it must beat both the current champion and
+        the IESO predispatch benchmark on RMSE. Every decision is logged to
+        silver.promotion_log, promoted or not.
       schedule:
         # Quartz cron (not standard cron): when day-of-week is a specific
         # value, day-of-month must be "?", not "*" -- Databricks' validator
@@ -54,3 +57,18 @@ resources:
               - ${var.silver_schema}
               - ${var.models_schema}
               - ${var.mlflow_experiment_path}
+
+        - task_key: promote_models
+          depends_on:
+            - task_key: train_models
+          # Same environment as train_models: promote_job.py reads MLflow run
+          # metrics/params via MlflowClient and needs the Delta/Spark APIs to
+          # read predispatch_asof / ontario_zonal_price_hourly and write
+          # promotion_log, but does no model training itself.
+          environment_key: training_env
+          spark_python_task:
+            python_file: ../src/promotion/promote_job.py
+            parameters:
+              - ${var.catalog}
+              - ${var.silver_schema}
+              - ${var.models_schema}

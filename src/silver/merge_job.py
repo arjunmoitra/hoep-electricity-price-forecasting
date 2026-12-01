@@ -117,6 +117,19 @@ def run(report: str, catalog: str, bronze_schema: str = "bronze", silver_schema:
             continue
         for r in out:
             r["version"] = brow["version"]
+            if report in ASOF_REPORTS:
+                # published_at is part of predispatch_asof's merge key (see
+                # module docstring) but nothing was ever setting it -- a
+                # dormant bug from Phase 1 that would have made every
+                # predispatch MERGE INTO fail outright with "column not
+                # found" the first time a predispatch file was processed.
+                # We don't have IESO's actual publish instant (predispatch
+                # files have no finer timestamp than their calendar date --
+                # see PLAN.md Phase 3 section), so fetched_at (when OUR
+                # hourly ingestion pulled this specific file version) is the
+                # best available proxy: accurate to within about an hour,
+                # which matches this system's hourly cadence everywhere else.
+                r["published_at"] = brow["fetched_at"]
         parsed_rows.extend(out)
         processed_keys.append((brow["source_filename"], brow["fetched_at"]))
 
@@ -169,6 +182,12 @@ def _merge_into(spark, table: str, rows: list[dict], merge_keys: tuple[str, ...]
         table_exists = True
     except Exception:
         table_exists = False
+
+    # Lets a MERGE INTO add a new column to a table that already exists
+    # without failing. We just hit exactly this with `published_at` (a
+    # column that was documented from Phase 1 but never actually written),
+    # and any future parser change that adds a field would hit it again.
+    spark.conf.set("spark.databricks.delta.schema.autoMerge.enabled", "true")
 
     if not table_exists:
         df.write.format("delta").mode("overwrite").saveAsTable(table)

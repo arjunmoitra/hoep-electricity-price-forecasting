@@ -68,9 +68,12 @@ def train_random_forest(ds: HorizonDataset, experiment_path: str) -> dict:
         mlflow.log_params(best_params)
         mlflow.log_param("train_val_rows", len(X_train_val))
         mlflow.log_param("test_rows", len(ds.X_test))
-        mlflow.log_param(
-            "data_window", f"{ds.ts_test.min() if len(ds.ts_test) else 'n/a'} to {ds.ts_test.max() if len(ds.ts_test) else 'n/a'}"
-        )
+        # ISO strings (not a combined human-readable string) so the Phase 3
+        # promotion job can parse these back into timestamps and compute the
+        # predispatch benchmark over the exact same evaluation window.
+        if len(ds.ts_test):
+            mlflow.log_param("test_window_start", ds.ts_test.min().isoformat())
+            mlflow.log_param("test_window_end", ds.ts_test.max().isoformat())
         mlflow.log_metric("val_rmse", best_val_rmse)
         mlflow.log_metric("test_rmse", test_rmse)
         mlflow.log_metric("test_mae", test_mae)

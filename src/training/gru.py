@@ -237,6 +237,16 @@ def train_gru(
         mlflow.log_param("seq_length", seq_length)
         mlflow.log_param("train_val_sequences", len(X_tv))
         mlflow.log_param("test_sequences", len(X_test_seq))
+        # ISO strings so the Phase 3 promotion job can compute the
+        # predispatch benchmark over the exact same evaluation window (same
+        # mechanism as random_forest.py's test_window_start/end). test_idx
+        # indexes forecast-ORIGIN hours, not target hours, but that's a fine
+        # approximation of the window's span for selecting which days to
+        # benchmark over -- not something that needs hour-level precision.
+        ts_test = price_df["ts"].iloc[test_idx]
+        if len(ts_test):
+            mlflow.log_param("test_window_start", ts_test.min().isoformat())
+            mlflow.log_param("test_window_end", ts_test.max().isoformat())
         mlflow.log_metric("val_rmse", best_val_rmse)
         mlflow.log_metric("test_rmse", test_rmse)
         mlflow.log_metric("test_mae", test_mae)
