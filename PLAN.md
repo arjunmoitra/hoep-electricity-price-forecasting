@@ -864,6 +864,46 @@ available locally, so also confirmed the module still imports cleanly with
 the new import added. Ran the full pytest suite and python3.11 compile
 check again, clean.
 
+### 9.0.6 An eighth real bug: the GRU model has no signature, so Unity Catalog refuses to register it
+
+With 9.0.5's fix deployed, `train_models` ran much further this time.
+`random_forest_h1` and `gru_h1` both trained and logged successfully, GRU won
+on test RMSE, and the run then failed at `mlflow.register_model(...)` with
+`MlflowException: Model passed for registration did not contain any
+signature metadata. All models in the Unity Catalog must be logged with a
+model signature containing both input and output type specifications.`
+
+Root cause: `random_forest.py` already builds a signature with
+`mlflow.models.infer_signature(ds.X_train, final_model.predict(ds.X_train))`
+before calling `mlflow.sklearn.log_model(..., signature=signature,
+input_example=...)`, so Random Forest models have always satisfied this
+requirement. `gru.py`'s `mlflow.pytorch.log_model(final_model,
+artifact_path="model", serialization_format="pickle")` call never passed a
+signature or an input example at all. This went unnoticed through every
+prior local and CI run because none of them actually registers a model to
+Unity Catalog, only the live `promote_models`/`register_model` path does,
+and the winning model for horizon 1 in this run happened to be the GRU, so
+this was the first time a GRU model was ever the one being registered.
+
+Fixed by mirroring the Random Forest pattern: run the trained model on a
+small slice of real test input (`X_test_seq[:5]`) to get a real output, pass
+both to `mlflow.models.infer_signature`, and pass the resulting `signature`
+and `input_example` into `mlflow.pytorch.log_model`. This changes nothing
+about the serialization format decision already documented in the comment
+above it (pickle, not pt2/graph-traced), only adds the metadata Unity
+Catalog requires.
+
+Verified with a standalone local script that builds a real `GRURegressor`
+from this project's own class, runs it on a random input batch shaped like
+a real sequence batch (`(5, 168, 5)`, matching `SEQ_LENGTH=168`), and infers
+a signature from the real input/output pair exactly as the fixed code does.
+Confirmed the signature's `inputs` and `outputs` are both populated
+(`Tensor('float32', (-1, 168, 5))` in, `Tensor('float32', (-1, 1))` out) --
+local `torch` and `mlflow` are both available, so this one could be checked
+directly rather than relying only on documentation, unlike several of the
+Spark Connect bugs above. Ran the full pytest suite (58 passed) and the
+python3.11 compile check again, both clean.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch

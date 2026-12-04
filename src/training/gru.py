@@ -265,12 +265,35 @@ def train_gru(
         buf.seek(0)
         mlflow.log_image(plt.imread(buf), "forecast_vs_actual.png")
 
+        # Found live (PLAN.md Phase 3 section): mlflow.pytorch.log_model with
+        # no signature registered fine as a run artifact, but promote_models
+        # then fails to register it to Unity Catalog with "Model passed for
+        # registration did not contain any signature metadata" -- UC requires
+        # every registered model to carry a signature (input and output type
+        # spec), the same requirement random_forest.py already satisfies via
+        # infer_signature. Fixed the same way here: run the trained model on
+        # a small sample of real input to get a real output, and pass both to
+        # mlflow.models.infer_signature so the logged model carries a proper
+        # signature, plus input_example so later loaders get example input
+        # for free.
+        final_model.eval()
+        example_input = X_test_seq[:5].astype(np.float32)
+        with torch.no_grad():
+            example_output = final_model(torch.tensor(example_input).to(device)).cpu().numpy()
+        signature = mlflow.models.infer_signature(example_input, example_output)
+
         # Newer MLflow defaults torch models to 'pt2' (traced-graph) format,
         # which needs a representative input_example to trace through. Our
         # GRU is a plain stateful nn.Module, not something we need graph
         # tracing for, so the classic pickle format is the simpler and more
         # robust choice here.
-        mlflow.pytorch.log_model(final_model, artifact_path="model", serialization_format="pickle")
+        mlflow.pytorch.log_model(
+            final_model,
+            artifact_path="model",
+            serialization_format="pickle",
+            signature=signature,
+            input_example=example_input,
+        )
 
         return {
             "run_id": run.info.run_id,
