@@ -58,6 +58,14 @@ resources:
               - pandas
               - numpy
               - matplotlib
+              # train_job.py uses this to mkdir -p the MLflow experiment's
+              # parent workspace folder before training (see
+              # _ensure_experiment_parent_dir). Almost certainly already
+              # present as a transitive dependency of mlflow's own Databricks
+              # integration, but declared explicitly since our own code now
+              # imports it directly rather than relying on what mlflow
+              # happens to pull in.
+              - databricks-sdk
 
       tasks:
         - task_key: train_models

@@ -825,6 +825,45 @@ this fix can't accidentally hide a real, different failure behind a silent
 retry. Ran the full pytest suite and python3.11 compile check again,
 clean, after this change too.
 
+With this fix deployed, run 503835379664380 was the first ingestion run to
+go fully green end to end: all four bronze tasks and all four silver tasks
+succeeded in one pass. Re-triggering training immediately after surfaced one
+more real bug, documented next.
+
+### 9.0.5 A seventh real bug, on the training side: MLflow can't create an experiment under a folder that doesn't exist
+
+`train_models` failed with `RestException: NOT_FOUND: Parent directory does
+not exist: /Shared/hoep-pipeline`, raised from `mlflow.set_experiment(...)`
+inside `train_random_forest`. `/Shared/hoep-pipeline/ontario_zonal_price_forecasting`
+is the default experiment path (a bundle variable in `databricks.yml`), but
+nothing in the deployment ever creates its parent folder,
+`/Shared/hoep-pipeline`: the asset bundle deploys all the job code under
+`/Workspace/Users/.../.bundle/hoep-pipeline/prod/files/`, a completely
+different top-level workspace path, and never touches `/Shared/` at all.
+MLflow's experiment creation doesn't behave like `mkdir -p` for a write --
+it needs the parent folder to already exist, and fails outright the first
+time anyone tries to create an experiment under a folder that isn't there
+yet. This would have hit the very first training run on any fresh
+workspace, same category as several of the bugs above.
+
+Fixed by adding `_ensure_experiment_parent_dir(experiment_path)` to
+`train_job.py`, called once at the top of `run()` before any training
+starts: it splits the experiment path to get the parent folder and calls
+`WorkspaceClient().workspace.mkdirs(parent)` (the Databricks Workspace API's
+`mkdir -p` equivalent -- idempotent, safe to call on every single run,
+including after the folder already exists). Added `databricks-sdk` as an
+explicit dependency on `training_env` in `resources/training_job.yml`
+rather than relying on it being present only as mlflow's own transitive
+dependency, since this code now imports it directly.
+
+Verified the one piece of this that's pure logic (splitting the experiment
+path string to get its parent folder) in isolation, since `train_job.py`
+itself isn't pytest-covered (same Spark/mlflow/torch-entrypoint exclusion
+as the rest of this project's job files). `databricks-sdk` was already
+available locally, so also confirmed the module still imports cleanly with
+the new import added. Ran the full pytest suite and python3.11 compile
+check again, clean.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch

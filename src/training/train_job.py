@@ -33,6 +33,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 import mlflow
+from databricks.sdk import WorkspaceClient
 from mlflow import MlflowClient
 from pyspark.sql import SparkSession
 
@@ -57,6 +58,28 @@ def _registered_name(catalog: str, models_schema: str, horizon: int) -> str:
     return f"{catalog}.{models_schema}.ontario_zonal_price_h{horizon}"
 
 
+def _ensure_experiment_parent_dir(experiment_path: str) -> None:
+    """mlflow.set_experiment(experiment_path), called inside
+    train_random_forest/train_gru, creates the experiment itself the first
+    time it's used -- but only the experiment, not the workspace folder it
+    lives in. Found live (PLAN.md Phase 3 section): on a brand-new
+    workspace, `/Shared/hoep-pipeline` (the parent folder of
+    experiment_path, declared as a bundle variable in databricks.yml) has
+    never been created by anything -- the asset bundle deploys code under
+    `/Workspace/Users/.../.bundle/...`, an entirely different top-level
+    workspace path, and never touches `/Shared/`. MLflow's experiment
+    creation doesn't mkdir -p its parent the way a filesystem write would;
+    it fails outright with "Parent directory does not exist" the first time
+    anyone tries to create an experiment under a folder that isn't there
+    yet. workspace.mkdirs is the Workspace API's mkdir -p equivalent:
+    idempotent, and safe to call on every run (a no-op once the folder
+    already exists).
+    """
+    parent = experiment_path.rsplit("/", 1)[0]
+    if parent:
+        WorkspaceClient().workspace.mkdirs(parent)
+
+
 def run(
     catalog: str,
     silver_schema: str = "silver",
@@ -64,6 +87,7 @@ def run(
     experiment_path: str = "/Shared/hoep-pipeline/ontario_zonal_price_forecasting",
 ) -> dict:
     mlflow.set_registry_uri("databricks-uc")
+    _ensure_experiment_parent_dir(experiment_path)
     spark = SparkSession.builder.getOrCreate()
     price_rows, demand_rows = _load_rows(spark, catalog, silver_schema)
 
