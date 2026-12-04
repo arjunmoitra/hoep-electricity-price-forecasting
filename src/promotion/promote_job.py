@@ -11,11 +11,18 @@ Usage (as a Databricks job task):
 """
 from __future__ import annotations
 
+import inspect
 import pathlib as _pathlib
 import sys
 
-# See src/ingestion/bronze_job.py's identical block for why this is here.
-_REPO_ROOT = _pathlib.Path(__file__).resolve().parents[2]
+# See src/ingestion/bronze_job.py's identical block for why this is here,
+# including why __file__ itself isn't safe to read under serverless client
+# version 2.
+try:
+    _this_file = __file__
+except NameError:
+    _this_file = inspect.currentframe().f_code.co_filename
+_REPO_ROOT = _pathlib.Path(_this_file).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 

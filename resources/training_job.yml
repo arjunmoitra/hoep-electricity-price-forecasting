@@ -45,6 +45,15 @@ resources:
             dependencies:
               - torch
               - mlflow
+              # mlflow pulls in sqlalchemy transitively, unpinned. The latest
+              # sqlalchemy (2.1.x) has no prebuilt wheel for this workspace's
+              # architecture, so pip tried to build it from source, which
+              # failed: it declares its license in a newer pyproject.toml
+              # format that the setuptools in Databricks' build sandbox
+              # doesn't accept yet (ERROR_INVALID_PYPROJECT_TOML, found live,
+              # see PLAN.md Phase 3 section). 2.0.x still ships wheels for
+              # this platform, which avoids building from source entirely.
+              - sqlalchemy<2.1
               - scikit-learn
               - pandas
               - numpy

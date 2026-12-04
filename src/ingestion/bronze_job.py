@@ -25,6 +25,7 @@ that calls it and writes the result with Spark/Delta.
 """
 from __future__ import annotations
 
+import inspect
 import pathlib as _pathlib
 import sys
 
@@ -33,7 +34,20 @@ import sys
 # install would. Without this, `from src.ingestion...` below fails on the
 # job even though it works fine locally and in CI (where pytest adds the
 # repo root itself). Must happen before any `from src...` import.
-_REPO_ROOT = _pathlib.Path(__file__).resolve().parents[2]
+#
+# __file__ itself is not safe to read here: under the serverless environment's
+# client version 2, Databricks runs this script through an IPython-kernel-based
+# exec path that never binds __file__ as a module global (NameError), unlike
+# client version 1's plain `python script.py` execution -- found live after
+# bumping to client 2 to fix a separate cluster-launch failure (see PLAN.md).
+# inspect.currentframe().f_code.co_filename reads the filename straight off
+# the compiled code object instead, which is set at compile time regardless
+# of whether __file__ was ever bound, so it works under both execution paths.
+try:
+    _this_file = __file__
+except NameError:
+    _this_file = inspect.currentframe().f_code.co_filename
+_REPO_ROOT = _pathlib.Path(_this_file).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 

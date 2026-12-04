@@ -528,6 +528,39 @@ caught from a real failed run in the Databricks UI, not found by inspection,
 so if any other serverless environment is added later, start it at
 `client: "2"` rather than copying the old `"1"` value from history.
 
+Switching to client 2 then surfaced two more live-only bugs, neither
+reproducible locally or in CI:
+
+1. **`NameError: name '__file__' is not defined`** in every job entrypoint
+   (`bronze_job.py`, `merge_job.py`, `train_job.py`, `promote_job.py`). All
+   four bootstrap `sys.path` with `pathlib.Path(__file__).resolve()...` so
+   `from src...` imports work when Databricks runs them as standalone
+   workspace files. Client version 1 ran scripts in a way that set `__file__`
+   as normal; client version 2 runs them through an IPython-kernel-based exec
+   path that never binds it. Fixed with a fallback to
+   `inspect.currentframe().f_code.co_filename`, which reads the filename off
+   the compiled code object directly and works under both execution paths
+   (code object filenames are set at compile time, independent of whether
+   `__file__` is ever bound as a global) -- verified with a standalone repro
+   that exec's the fallback logic exactly as Databricks would, with no
+   `__file__` in scope.
+2. **`ERROR_INVALID_PYPROJECT_TOML` installing `sqlalchemy`**, a transitive
+   dependency of `mlflow` left unpinned. The latest sqlalchemy (2.1.x) has no
+   prebuilt wheel for this workspace's architecture, so pip tried to build it
+   from source, which failed: it declares its license in a newer
+   pyproject.toml format (`license = "MIT"`, a plain string) that the
+   setuptools baked into Databricks' build sandbox only partially understands
+   yet, so the build step rejects it outright. Fixed by pinning
+   `sqlalchemy<2.1` directly in `training_env`'s dependency list, which still
+   satisfies mlflow's own `sqlalchemy<3,>=1.4.0` requirement but resolves to
+   a 2.0.x release that ships a wheel, so nothing gets built from source at
+   all.
+
+Both were found by using Claude in Chrome to read the real job run pages and
+driver logs directly, after a truncated error message in the Databricks UI
+(a 22KB message cut off before the actual failing package) made it clear the
+screenshot-and-paste loop wasn't going to surface the real cause fast enough.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch
