@@ -611,6 +611,39 @@ driver logs directly, after a truncated error message in the Databricks UI
 (a 22KB message cut off before the actual failing package) made it clear the
 screenshot-and-paste loop wasn't going to surface the real cause fast enough.
 
+`bronze_realtime` did eventually finish (just under 32 minutes total for the
+full ingestion run), confirming the long runtime was indeed just volume, not
+a hang. But all four `silver_*` tasks then failed immediately, on a real,
+genuinely new bug:
+
+**`TABLE_OR_VIEW_NOT_FOUND` on `silver._silver_processed_files`, on the
+very first run ever to reach the silver layer.** `_unprocessed_bronze_rows`
+in `src/silver/merge_job.py` wraps `spark.table(marker_table)` in a
+try/except specifically to handle a workspace where that marker table has
+never been created yet -- exactly this situation. The try/except did not
+work: Spark's DataFrame API is lazy, so `spark.table(...)`, `.filter(...)`,
+and `.select(...)` only build a query plan, they never touch the catalog.
+The actual `AnalysisException` was being raised later, at `.collect()`
+inside `run()`, well outside the try/except, so it propagated uncaught every
+time. This is a real, pre-existing defect in the merge job's logic, not a
+timing artifact or a deployment issue like the others above -- it affects
+anyone running this job against a brand-new workspace, including the
+original author's own first production run.
+
+Fixed by checking `spark.catalog.tableExists(marker_table)` explicitly
+before building the join, rather than relying on lazy-evaluation timing to
+catch a missing table. Verified against a real local Spark session (not
+mocked) with two standalone scripts: one reproducing the exact bug
+(`_silver_processed_files` absent entirely, confirming `.collect()` now
+succeeds instead of raising) and one confirming the normal case still works
+correctly (marker table present with one already-processed file, confirming
+the left-anti join still excludes it and keeps the unprocessed one). No unit
+test exists for this file in the pytest suite because it needs a real Spark
+session (same reasoning as section 8.4), so these standalone scripts are the
+closest thing to a regression test available here; worth promoting into a
+proper `pytest-spark`/local-Spark-fixture test suite later if this file
+keeps needing fixes.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch

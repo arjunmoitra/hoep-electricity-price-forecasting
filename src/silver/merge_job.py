@@ -91,15 +91,24 @@ def _unprocessed_bronze_rows(spark, report: str, catalog: str, bronze_schema: st
     bronze_table = f"{catalog}.{bronze_schema}.{report}"
     marker_table = _processed_marker_table(catalog, silver_schema)
     bronze_df = spark.table(bronze_table)
-    try:
-        # `report` always comes from our own fixed REPORT_CONFIGS keys (see
-        # ieso_source.py), never from external input, so plain string
-        # formatting here is safe -- not building SQL from untrusted data.
-        processed = spark.table(marker_table).filter(f"report = '{report}'").select(
-            "source_filename", "fetched_at"
-        )
-    except Exception:
+    # Found live (first real run of this job, PLAN.md Phase 3 section): a
+    # try/except around `spark.table(marker_table)` here does NOT catch a
+    # missing table, because Spark's DataFrame API is lazy -- `spark.table`,
+    # `.filter`, and `.select` only build a query plan, they don't touch the
+    # catalog. The TABLE_OR_VIEW_NOT_FOUND exception was actually being
+    # raised later, at `bronze_df.collect()` in `run()` below, well outside
+    # this try/except, so it was never actually caught on a fresh workspace
+    # where `_silver_processed_files` has never been created. Checking
+    # existence explicitly with spark.catalog.tableExists avoids relying on
+    # lazy-evaluation timing.
+    if not spark.catalog.tableExists(marker_table):
         return bronze_df
+    # `report` always comes from our own fixed REPORT_CONFIGS keys (see
+    # ieso_source.py), never from external input, so plain string
+    # formatting here is safe -- not building SQL from untrusted data.
+    processed = spark.table(marker_table).filter(f"report = '{report}'").select(
+        "source_filename", "fetched_at"
+    )
     return bronze_df.join(processed, on=["source_filename", "fetched_at"], how="left_anti")
 
 
