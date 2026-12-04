@@ -571,11 +571,40 @@ That compile check is worth repeating before future pushes that touch
 `src/training/` or `src/promotion/`, since those are the files CI's
 lightweight pandas/numpy-only test run never actually executes.
 
-After all three fixes, a manually triggered run of both jobs succeeded end
-to end: all four `bronze_*` tasks, `silver_dayahead`, and `silver_demand`
-completed; `train_models` completed; the two remaining `silver_*` tasks were
-still queued (not failed) when last checked, consistent with Free Edition's
-serverless concurrency limits rather than a bug.
+After all three fixes, I manually triggered both jobs to check them end to
+end and initially misread an in-progress run as a completed one (a task's
+duration counter keeps climbing while it runs, and a 47.8s reading caught
+mid-run looked like a finished short task rather than what it was). Once
+that was caught, `train_models` had genuinely failed -- but on something new:
+
+```
+[TABLE_OR_VIEW_NOT_FOUND] The table or view `workspace`.`silver`.`ontario_zonal_price_hourly`
+cannot be found.
+```
+
+This is not a fourth code bug. `ontario_zonal_price_hourly` is written by
+the ingestion job's `silver_realtime` task (see `src/silver/merge_job.py`'s
+`LATEST_WINS_REPORTS`), and I had triggered the training job manually while
+the ingestion job's own manual run was still mid-flight, with
+`bronze_realtime` -> `silver_realtime` not yet done. The two jobs are meant
+to run on their own weekly schedules, not concurrently against a fresh,
+partially-populated run -- this was purely an artifact of testing them by
+hand in the wrong order, not something that needs a code fix.
+
+Separately, that same ingestion run's `bronze_realtime` task took far
+longer than the other three bronze tasks (still running past 17 minutes,
+versus 1-3 minutes each for day-ahead, demand, and predispatch). Checked
+this is not a hang: `fetch_file` in `src/ingestion/ieso_source.py` uses a
+bounded 30s-timeout HTTP GET with no retry loop, and `bronze_job.py`'s
+`run()` fetches files one at a time in a plain `for` loop with no
+intermediate logging (only one `print` at the end), so long silent stretches
+in the log are expected, not a stall. The realtime report has IESO's longest
+rolling window (90 days, vs. 30 for predispatch per `ieso_source.py`'s own
+docstring) and the finest publish frequency of the four reports, so a first
+full backfill fetching several thousand individual files sequentially,
+one HTTP request at a time, plausibly just takes a while. Worth a follow-up
+polish item later: add a per-N-files progress print to `bronze_job.py` so a
+long run like this is visibly making progress rather than silent.
 
 Both were found by using Claude in Chrome to read the real job run pages and
 driver logs directly, after a truncated error message in the Databricks UI
