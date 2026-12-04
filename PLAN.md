@@ -733,6 +733,50 @@ clean. `data_quality_log` has never been successfully written to before
 this point in any report, so there's no existing table with an
 inference-derived schema to be incompatible with the new explicit one.
 
+### 9.0.3 A fifth real bug, found on the run right after that one: predispatch's own MERGE fails on duplicate keys
+
+With section 9.0.2's fix deployed, bronze all green, `silver_dayahead` and
+`silver_demand` both succeeded, but `silver_predispatch` and
+`silver_realtime` still failed, this time with a Delta-level error instead
+of a Python one:
+`DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE` -- two rows in the
+same batch matched the same target row, so the MERGE doesn't know which one
+should win.
+
+Root cause, specific to predispatch: `published_at` is set to the bronze
+row's `fetched_at` (section 9.1 below), and `bronze_job.py` stamps every
+file fetched within one ingestion run with a single shared `now` timestamp
+computed once before its fetch loop, not a fresh timestamp per file. This
+run was the first time `silver_predispatch` ever reached its MERGE
+(everything earlier died before getting this far), so it was processing the
+*entire accumulated backlog* across many historical bronze ingestion runs
+at once (48,682 rows). Predispatch's rolling 30-day window means a single
+ingestion run routinely fetches several files whose delivery-hour coverage
+overlaps, so two bronze rows fetched in the same run -- same `fetched_at`,
+hence same `published_at` -- can parse out to the exact same
+`(delivery_date, delivery_hour, published_at)` triple. `_merge_into` only
+ever deduplicated `parsed_rows` for `LATEST_WINS_REPORTS`
+(`pick_latest_per_key`), on the assumption that `ASOF_REPORTS` (predispatch)
+never needs it since each publish-time snapshot is supposed to be its own
+row by design. That assumption doesn't hold once two source rows can
+legitimately collide on the same key within one batch.
+
+Fixed by calling `pick_latest_per_key(parsed_rows, merge_keys)`
+unconditionally for every report, not just `LATEST_WINS_REPORTS`. This
+doesn't throw away any precision the system claims to have: `published_at`
+is already documented (section 9.2's predispatch-benchmark-honesty
+discussion) as accurate to only about an hour, not to the file, so
+collapsing same-published_at duplicates down to the file with the highest
+`version` is consistent with that stated precision rather than a new
+compromise. `pick_latest_per_key` itself already has full pytest coverage
+(`tests/test_dedupe.py`) proving its tie-break rule; this change only
+widens which reports call it, so no new test logic was needed, but the
+full suite (58 tests) and the python3.11 compile check were re-run anyway
+and stayed clean.
+
+Also worth tracking separately, not fixed here: `silver_realtime` was still
+failing as of this fix (not yet diagnosed -- next step).
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch

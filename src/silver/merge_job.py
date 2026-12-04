@@ -189,8 +189,25 @@ def run(report: str, catalog: str, bronze_schema: str = "bronze", silver_schema:
 
     cfg = LATEST_WINS_REPORTS.get(report) or ASOF_REPORTS.get(report)
     merge_keys = cfg["merge_keys"]
-    if report in LATEST_WINS_REPORTS:
-        parsed_rows = pick_latest_per_key(parsed_rows, merge_keys)
+    # Found live (PLAN.md Phase 3 section): this used to only run for
+    # LATEST_WINS_REPORTS, on the assumption that ASOF_REPORTS (predispatch)
+    # never needs collapsing since every (delivery_date, delivery_hour,
+    # published_at) triple is supposed to be its own distinct row by design.
+    # That assumption breaks because published_at is `fetched_at` (see where
+    # it's set above), and bronze_job.py stamps every file fetched within one
+    # ingestion run with the SAME fetched_at timestamp. Predispatch's rolling
+    # 30-day window means a single run routinely fetches several files whose
+    # coverage overlaps on the same delivery hour, so two bronze rows from one
+    # run can carry identical merge keys -- Delta's MERGE then refuses with
+    # DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE, since it can't
+    # tell which of two equally-keyed source rows should win. Deduplicating
+    # here for every report, not just LATEST_WINS_REPORTS, is consistent with
+    # what this system already documents as published_at's real precision
+    # (accurate to about an hour, not to the file -- PLAN.md's predispatch
+    # benchmark honesty section), so collapsing same-published_at duplicates
+    # down to the highest-version file doesn't lose any precision the system
+    # claimed to have in the first place.
+    parsed_rows = pick_latest_per_key(parsed_rows, merge_keys)
 
     silver_table = f"{catalog}.{silver_schema}.{cfg['silver_table']}"
     _merge_into(spark, silver_table, parsed_rows, merge_keys)
