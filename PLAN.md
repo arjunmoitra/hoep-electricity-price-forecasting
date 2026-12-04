@@ -556,6 +556,27 @@ reproducible locally or in CI:
    a 2.0.x release that ships a wheel, so nothing gets built from source at
    all.
 
+With both of those fixed, `train_models` got far enough to hit a third,
+genuinely pre-existing bug: `src/training/train_job.py` built a log line with
+a nested f-string reusing the outer quote character inside the inner one
+(`f'{n}={r['test_rmse']:.3f}'`). That syntax is only legal from Python 3.12
+onward (PEP 701) -- Databricks runs Python 3.11, where it is a flat
+`SyntaxError`. This was invisible locally and in CI: CI never imports this
+file (see its own module docstring and `ci.yml`), and local development here
+happens to run Python 3.13. Fixed by building the comparison string without
+nesting f-strings. Caught every other such pattern across `src/` by
+compiling the full tree under Python 3.11 directly (`python3.11 -m
+py_compile`) and running the full test suite under 3.11 too -- both clean.
+That compile check is worth repeating before future pushes that touch
+`src/training/` or `src/promotion/`, since those are the files CI's
+lightweight pandas/numpy-only test run never actually executes.
+
+After all three fixes, a manually triggered run of both jobs succeeded end
+to end: all four `bronze_*` tasks, `silver_dayahead`, and `silver_demand`
+completed; `train_models` completed; the two remaining `silver_*` tasks were
+still queued (not failed) when last checked, consistent with Free Edition's
+serverless concurrency limits rather than a bug.
+
 Both were found by using Claude in Chrome to read the real job run pages and
 driver logs directly, after a truncated error message in the Databricks UI
 (a 22KB message cut off before the actual failing package) made it clear the

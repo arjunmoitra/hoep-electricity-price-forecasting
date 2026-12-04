@@ -96,10 +96,17 @@ def run(
             print(f"[train_job] horizon {horizon}: skipping GRU -- {e}")
 
         best_name, best_result, best_flavor = min(candidates, key=lambda c: c[1]["test_rmse"])
+        # Nested f-strings reusing the outer quote character (the inner
+        # f'{n}={r['test_rmse']:.3f}') are only legal from Python 3.12
+        # onward (PEP 701). Databricks runs Python 3.11, where this is a
+        # SyntaxError -- not caught locally or in CI since neither runs this
+        # file (see module docstring / ci.yml) and the local dev Python here
+        # happens to be 3.13. Built the comparison string without nesting
+        # f-strings so it works on 3.11 too.
+        candidate_summary = ", ".join(f"{n}={r['test_rmse']:.3f}" for n, r, _ in candidates)
         print(
             f"[train_job] horizon {horizon}: {best_name} wins with test_rmse="
-            f"{best_result['test_rmse']:.3f} "
-            f"({', '.join(f'{n}={r['test_rmse']:.3f}' for n, r, _ in candidates)})"
+            f"{best_result['test_rmse']:.3f} ({candidate_summary})"
         )
 
         model_uri = f"runs:/{best_result['run_id']}/model"
