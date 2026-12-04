@@ -281,6 +281,37 @@ def _merge_into(spark, table: str, rows: list[dict], merge_keys: tuple[str, ...]
     )
 
 
+def _append_table(df, table: str) -> None:
+    """append df to table, creating it on first write, safe against the
+    other three silver_* tasks doing the exact same thing to the exact same
+    shared table at the exact same moment.
+
+    Found live (PLAN.md Phase 3 section): all four silver_* tasks run in
+    parallel, and _log_quality and _mark_processed both write to one table
+    shared across every report (data_quality_log, _silver_processed_files).
+    The first time either table doesn't exist yet, `.mode("append")
+    .saveAsTable(...)` on two or more tasks analyzes the plan against the
+    same "table missing" catalog state and both build a create-table plan;
+    only one commit wins, and the loser gets
+    TABLE_OR_VIEW_ALREADY_EXISTS, not a retriable "someone else already did
+    this for me." It's a one-time race (once the table exists, `.mode(
+    "append")` never tries to create it again), but it's a real crash on
+    whichever task loses the race, and it isn't rare: the common case is
+    *every* silver_* task hitting this table for the first time together,
+    on the very first run against a brand-new workspace. Catch the specific
+    "already exists" case and retry the append once, by which point the
+    table is guaranteed to exist (either the other task finished creating
+    it, or something else cleared the race) so the retry safely appends
+    instead of trying to create it again.
+    """
+    try:
+        df.write.format("delta").mode("append").saveAsTable(table)
+    except Exception as e:
+        if "TABLE_OR_VIEW_ALREADY_EXISTS" not in str(e) and "AlreadyExistsException" not in str(e):
+            raise
+        df.write.format("delta").mode("append").saveAsTable(table)
+
+
 def _mark_processed(
     spark, catalog: str, silver_schema: str, report: str, keys: list[tuple[str, dt.datetime]]
 ) -> None:
@@ -293,7 +324,7 @@ def _mark_processed(
         for fn, fetched_at in keys
     ]
     df = spark.createDataFrame(rows)
-    df.write.format("delta").mode("append").saveAsTable(marker_table)
+    _append_table(df, marker_table)
 
 
 def _log_quality(spark, catalog: str, silver_schema: str, report: str, reports) -> None:
@@ -325,7 +356,7 @@ def _log_quality(spark, catalog: str, silver_schema: str, report: str, reports) 
     # from instead). An explicit schema sidesteps inference entirely.
     df = spark.createDataFrame(rows, schema=_QUALITY_LOG_SCHEMA)
     table = f"{catalog}.{silver_schema}.data_quality_log"
-    df.write.format("delta").mode("append").saveAsTable(table)
+    _append_table(df, table)
 
 
 if __name__ == "__main__":

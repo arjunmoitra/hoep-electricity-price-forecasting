@@ -777,6 +777,54 @@ and stayed clean.
 Also worth tracking separately, not fixed here: `silver_realtime` was still
 failing as of this fix (not yet diagnosed -- next step).
 
+### 9.0.4 A sixth real bug: a genuine race between the four silver_* tasks
+
+`silver_realtime`'s failure from the run above turned out not to need its
+own fix. It failed with
+`[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view
+workspace.silver.data_quality_log because it already exists`, raised from
+`_log_quality`'s `saveAsTable` call. `silver_dayahead`, `silver_predispatch`,
+and `silver_realtime` all call `_log_quality` and all run in parallel (the
+job graph has no dependency between them), and `data_quality_log` had never
+existed before this run reached it. Two tasks analyzed `saveAsTable` against
+the same "table doesn't exist yet" catalog state at nearly the same instant
+and both built a create-table plan; only one commit could win, and the
+loser got a hard failure instead of "someone else already created it for
+me, fine."
+
+This is a one-time race in the sense that once `data_quality_log` exists,
+`.mode("append")` never tries to create it again -- but it isn't a rare
+one: the common case on a brand-new workspace is *all three* report tasks
+hitting the table's first-ever write at once, which is exactly what
+happened on the very first run that got this far. The same risk applies to
+`_mark_processed`'s shared `_silver_processed_files` marker table, which
+every silver_* task (including `silver_demand`) writes to, even though it
+hadn't actually lost that particular race yet.
+
+Fixed by extracting a small `_append_table(df, table)` helper used by both
+`_log_quality` and `_mark_processed`: try the append, and if it fails with
+`TABLE_OR_VIEW_ALREADY_EXISTS` (or the underlying
+`AlreadyExistsException`), that means a concurrent task just created the
+table out from under this one, so retry the same append once -- by then the
+table definitely exists, so the retry is a normal append, not another
+create attempt. Any other exception still propagates unchanged.
+
+Verified in two ways. First, by trying to reproduce the actual race with a
+standalone local-Spark script that forces a concurrent-style collision: this
+did not reproduce the original failure, because classic local PySpark runs
+the "concurrent" write sequentially within one thread, so by the time the
+real append executes the table trivially already exists and `.mode(
+"append")` just works -- the same classic-Spark-vs-Spark-Connect gap noted
+in sections 9.0 and 9.0.2, not a sign the fix is wrong. Second, and more
+directly, by unit-testing `_append_table`'s own branching with a mocked
+writer: one case where the first `saveAsTable` call raises exactly
+`TABLE_OR_VIEW_ALREADY_EXISTS` confirms it's caught and the write is
+retried and succeeds; a second case with an unrelated exception
+(`ValueError`) confirms it is NOT swallowed and propagates normally, so
+this fix can't accidentally hide a real, different failure behind a silent
+retry. Ran the full pytest suite and python3.11 compile check again,
+clean, after this change too.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch
