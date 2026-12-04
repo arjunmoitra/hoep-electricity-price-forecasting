@@ -193,29 +193,44 @@ def _merge_into(spark, table: str, rows: list[dict], merge_keys: tuple[str, ...]
         return
     df = spark.createDataFrame(rows)
     df.createOrReplaceTempView("_silver_updates")
-    try:
-        spark.table(table)
-        table_exists = True
-    except Exception:
-        table_exists = False
-
-    # Lets a MERGE INTO add a new column to a table that already exists
-    # without failing. We just hit exactly this with `published_at` (a
-    # column that was documented from Phase 1 but never actually written),
-    # and any future parser change that adds a field would hit it again.
-    spark.conf.set("spark.databricks.delta.schema.autoMerge.enabled", "true")
+    # spark.catalog.tableExists, not a try/except around spark.table(table):
+    # see the identical reasoning in _unprocessed_bronze_rows above, and
+    # PLAN.md's Phase 3 section. Under Spark Connect (what Databricks
+    # serverless uses), spark.table(...) alone does not necessarily validate
+    # against the catalog immediately -- that can be deferred to whatever
+    # action eventually runs on the DataFrame -- so a try/except here risked
+    # the exact same false "table_exists=True" on a table that does not
+    # actually exist yet.
+    table_exists = spark.catalog.tableExists(table)
 
     if not table_exists:
         df.write.format("delta").mode("overwrite").saveAsTable(table)
         return
 
+    # Lets a MERGE INTO add a new column to a table that already exists
+    # without failing. We just hit exactly this with `published_at` (a
+    # column that was documented from Phase 1 but never actually written),
+    # and any future parser change that adds a field would hit it again.
+    #
+    # Found live (PLAN.md Phase 3 section): the original fix here,
+    # `spark.conf.set("spark.databricks.delta.schema.autoMerge.enabled", "true")`,
+    # is rejected outright on serverless compute with
+    # CONFIG_NOT_AVAILABLE.SERVERLESS_DELTA_SCHEMA_AUTO_MERGE_ENABLED --
+    # session-level Spark confs for schema evolution aren't allowed there.
+    # Databricks' own error message and docs point at per-write options
+    # instead; there's also a published Databricks KB article confirming the
+    # Python `.withSchemaEvolution()` merge-builder API specifically fails on
+    # serverless too, and that plain SQL is the supported route. `MERGE WITH
+    # SCHEMA EVOLUTION INTO` (Databricks Runtime 15.2+, which serverless is
+    # well above) scopes schema evolution to this one statement with no
+    # session config at all, so it works under serverless's restrictions.
     on_clause = " AND ".join(f"t.{k} <=> s.{k}" for k in merge_keys)
     set_clause = ", ".join(f"t.{c} = s.{c}" for c in df.columns if c not in merge_keys)
     insert_cols = ", ".join(df.columns)
     insert_vals = ", ".join(f"s.{c}" for c in df.columns)
     spark.sql(
         f"""
-        MERGE INTO {table} t
+        MERGE WITH SCHEMA EVOLUTION INTO {table} t
         USING _silver_updates s
         ON {on_clause}
         WHEN MATCHED THEN UPDATE SET {set_clause}

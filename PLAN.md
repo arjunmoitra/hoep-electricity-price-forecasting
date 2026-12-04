@@ -644,6 +644,49 @@ closest thing to a regression test available here; worth promoting into a
 proper `pytest-spark`/local-Spark-fixture test suite later if this file
 keeps needing fixes.
 
+### 9.0.1 Two more real bugs, same file, found on the very next run
+
+With the marker-table fix deployed, all four `silver_*` tasks ran further
+than ever before, then failed on something new:
+`CONFIG_NOT_AVAILABLE.SERVERLESS_DELTA_SCHEMA_AUTO_MERGE_ENABLED`. The
+earlier `published_at` fix (section 9.1 below) added
+`spark.conf.set("spark.databricks.delta.schema.autoMerge.enabled", "true")`
+to `_merge_into` so a `MERGE INTO` could add that new column without
+failing -- but that session-level Spark conf is rejected outright on
+serverless compute. Databricks' own error message, its docs, and a
+published Databricks KB article (confirming the Python
+`.withSchemaEvolution()` merge-builder API specifically fails on serverless
+too, with SQL recommended instead) all point at the same fix: Delta's
+`MERGE WITH SCHEMA EVOLUTION INTO` SQL syntax (Databricks Runtime 15.2+)
+scopes schema evolution to one statement with no session config at all.
+Switched `_merge_into`'s `MERGE INTO` to `MERGE WITH SCHEMA EVOLUTION INTO`.
+
+While looking at this function, the `table_exists` check right above it had
+the exact same defect as the marker-table bug: a bare try/except around
+`spark.table(table)` with no action (`.collect()`, `.count()`, etc.) inside
+the try block. Under Spark Connect, which Databricks serverless runs on,
+`spark.table(...)` alone does not necessarily hit the catalog -- that can be
+deferred to whatever action eventually runs on the DataFrame -- so this
+check was at risk of reporting `table_exists=True` for a table that does
+not actually exist, which would send a brand-new report straight into a
+`MERGE INTO` against a table that was never created, rather than the
+`CREATE TABLE` path. Not confirmed to have actually fired yet (the schema
+evolution bug above failed first on every table every time, so this path
+was never reached live), but the same fix applies for the same reason:
+replaced with `spark.catalog.tableExists(table)`, same as section 9.0's fix.
+
+The `MERGE WITH SCHEMA EVOLUTION INTO` change could not be verified against
+a real local Delta table -- Maven Central (where `delta-spark`'s JARs are
+hosted) is outside this environment's network allowlist, so `pyspark` runs
+locally but `delta-spark` cannot actually download its dependencies here.
+Verified instead by finding the exact syntax in Databricks' and Delta
+Lake's own current documentation (web search, not memory, since this is
+exactly the kind of version-specific API detail that's easy to misremember)
+and by reasoning through the `spark.catalog.tableExists` change the same
+way as section 9.0's identical fix, which was verified live. Both changes
+are small and isolated enough that the next live run is the real
+verification -- flagged here rather than claimed as independently proven.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch
