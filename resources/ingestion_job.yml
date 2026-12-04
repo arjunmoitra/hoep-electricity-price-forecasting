@@ -22,7 +22,10 @@ resources:
       environments:
         - environment_key: ingestion_env
           spec:
-            client: "1"
+            # client "1" failed every run on this workspace with "Workspace
+            # doesn't support Client-1 channel for REPL" -- found live, see
+            # PLAN.md Phase 3 section. "2" is the fix.
+            client: "2"
             # bronze_job.py/merge_job.py only need pyspark (already in the
             # serverless base image) and the standard library -- no extra
             # pip dependencies to declare here, unlike the training job.

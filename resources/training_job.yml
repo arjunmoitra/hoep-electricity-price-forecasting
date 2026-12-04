@@ -38,7 +38,10 @@ resources:
       environments:
         - environment_key: training_env
           spec:
-            client: "1"
+            # client "1" failed every run on this workspace with "Workspace
+            # doesn't support Client-1 channel for REPL" -- found live, see
+            # PLAN.md Phase 3 section. "2" is the fix.
+            client: "2"
             dependencies:
               - torch
               - mlflow

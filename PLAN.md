@@ -516,6 +516,18 @@ just something to expect and not be alarmed by in the first few runs.
 
 ## 9. Phase 3 summary (promotion)
 
+### 9.0 Bug found live: both jobs were failing cluster launch
+
+After this push, both `hoep_ingestion` and `hoep_training` failed every run
+with "Cannot launch the cluster ... Workspace doesn't support Client-1
+channel for REPL." Both jobs' serverless environment spec declared
+`client: "1"`, and this workspace does not support that client version for
+running a Python task. Fixed by bumping both to `client: "2"` in
+`resources/ingestion_job.yml` and `resources/training_job.yml`. This was
+caught from a real failed run in the Databricks UI, not found by inspection,
+so if any other serverless environment is added later, start it at
+`client: "2"` rather than copying the old `"1"` value from history.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch
