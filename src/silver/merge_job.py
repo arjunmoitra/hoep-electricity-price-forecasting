@@ -49,8 +49,33 @@ if str(_REPO_ROOT) not in sys.path:
 import datetime as dt
 
 from pyspark.sql import Row, SparkSession
+from pyspark.sql.types import (
+    ArrayType,
+    BooleanType,
+    DateType,
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
 from src.ingestion.parsers import PARSERS, ParseError
+
+# Explicit schema for _log_quality's DataFrame -- see the comment at its call
+# site for why local type inference (the no-schema default) isn't safe here.
+_QUALITY_LOG_SCHEMA = StructType(
+    [
+        StructField("report", StringType(), nullable=False),
+        StructField("delivery_date", DateType(), nullable=True),
+        StructField("checked_at", TimestampType(), nullable=False),
+        StructField("rows_checked", IntegerType(), nullable=False),
+        StructField("missing_hours", ArrayType(IntegerType()), nullable=False),
+        StructField("duplicate_hours", ArrayType(IntegerType()), nullable=False),
+        StructField("out_of_range_count", IntegerType(), nullable=False),
+        StructField("is_clean", BooleanType(), nullable=False),
+    ]
+)
 from src.silver.dedupe import pick_latest_per_key
 from src.silver.quality import check_all_days
 
@@ -271,7 +296,17 @@ def _log_quality(spark, catalog: str, silver_schema: str, report: str, reports) 
     ]
     if not rows:
         return
-    df = spark.createDataFrame(rows)
+    # Found live (PLAN.md Phase 3 section): spark.createDataFrame(rows) with
+    # no explicit schema infers types by sampling the actual row values.
+    # A perfectly healthy delivery day has missing_hours == [] and
+    # duplicate_hours == [] -- the common case, not an edge case -- and
+    # Spark Connect's local type inference cannot determine an empty list's
+    # element type, raising CANNOT_DETERMINE_TYPE. This isn't about an
+    # unusual input; it fires on the ordinary "nothing wrong today" result,
+    # specifically when this batch only touches one delivery date (so there
+    # is only one row to sample and no other row's non-empty list to infer
+    # from instead). An explicit schema sidesteps inference entirely.
+    df = spark.createDataFrame(rows, schema=_QUALITY_LOG_SCHEMA)
     table = f"{catalog}.{silver_schema}.data_quality_log"
     df.write.format("delta").mode("append").saveAsTable(table)
 

@@ -687,6 +687,52 @@ way as section 9.0's identical fix, which was verified live. Both changes
 are small and isolated enough that the next live run is the real
 verification -- flagged here rather than claimed as independently proven.
 
+### 9.0.2 A fourth real bug, found on the run right after that one
+
+With sections 9.0 and 9.0.1's fixes deployed, bronze succeeded on all four
+reports and `silver_demand` succeeded too, but `silver_dayahead`,
+`silver_predispatch`, and `silver_realtime` all failed with a new error:
+`PySparkValueError: [CANNOT_DETERMINE_TYPE] Some of types cannot be
+determined after inferring`, inside `_log_quality`'s
+`spark.createDataFrame(rows)` call.
+
+The difference between the report that passed and the three that failed
+is not random: `demand`'s `price_key` is `None`, so `run()` never calls
+`_log_quality` for it at all (section 9's data-quality checks only make
+sense where there's a price). Realtime, day-ahead, and predispatch all
+have a price key, so they're the only reports that ever exercise this
+function, and this run was the first time any of them got far enough to
+reach it (every earlier run died earlier, on the marker-table or schema
+bugs above).
+
+The actual cause: `spark.createDataFrame(rows)` with no explicit schema
+infers each column's type by sampling the row values. `missing_hours` and
+`duplicate_hours` are Python lists, and a genuinely healthy delivery day
+(the ordinary case, not an edge case) has both as `[]`. This run's batch
+only touched one delivery date, so there was exactly one row to sample
+and no other row's non-empty list to infer an element type from instead.
+Spark Connect's local inference can't determine the element type of an
+empty list with nothing else to go on and raises `CANNOT_DETERMINE_TYPE`.
+This means the bug would have fired on most ordinary runs going forward,
+not just this one.
+
+Fixed by passing `_log_quality` an explicit `StructType` schema instead of
+relying on inference at all (`ArrayType(IntegerType())` for the two list
+columns, `DateType`/`TimestampType`/`IntegerType`/`BooleanType` for the
+rest, matching what `quality.py`'s `QualityReport` actually produces).
+Verified locally: a standalone script reproducing the exact row (one
+`QualityReport` with `missing_hours=[]`, `duplicate_hours=[]`) confirmed
+the explicit-schema version collects back out with the right empty lists.
+Classic local PySpark did not actually reproduce the `CANNOT_DETERMINE_TYPE`
+failure itself when run without the explicit schema (it inferred something
+usable on its own), consistent with the same classic-Spark-vs-Spark-Connect
+gap noted in section 9.0 -- so, as there, this was verified by confirming
+the fix produces the right data, not by reproducing the original failure
+locally. Ran the full pytest suite and python3.11 compile check again,
+clean. `data_quality_log` has never been successfully written to before
+this point in any report, so there's no existing table with an
+inference-derived schema to be incompatible with the new explicit one.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch
