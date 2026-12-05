@@ -1507,3 +1507,31 @@ Databricks UI for this one.
    `(horizon, window_days)` per day, and that re-running the job on the
    same day updates that day's row rather than duplicating it (the MERGE
    behavior, same idempotent-write pattern as `gold.forecasts` itself).
+
+### 12.7 Live verification, done this session
+
+Pushed commit `d0cde9d`, confirmed CI and CD both green, and the deploy log
+showed `Created jobs.hoep_monitoring`. Manually ran the new job rather than
+waiting for 07:00 UTC. Both tasks ran independently and succeeded in 1m 3s
+total:
+
+- `check_duplicates` printed, for every silver table:
+  ```
+  [duplicate_check] ontario_zonal_price_hourly: clean (('delivery_date', 'delivery_hour'))
+  [duplicate_check] dayahead_hourly_ontario_zonal_price: clean (('delivery_date', 'delivery_hour'))
+  [duplicate_check] demand_hourly: clean (('delivery_date', 'delivery_hour'))
+  [duplicate_check] predispatch_asof: clean (('delivery_date', 'delivery_hour', 'published_at'))
+  ```
+  Confirming `predispatch_asof` specifically is clean is the real point of
+  this check existing at all -- this is the exact table the EDA found
+  accumulating duplicates (section 10.2), and this job is now watching it
+  daily going forward. 4 rows written to the new `silver.duplicate_check_log`.
+- `check_forecast_accuracy` printed `gold.forecasts does not exist yet (no
+  champion has scored a forecast yet) -- nothing to evaluate` and exited
+  cleanly with 0 rows read/written -- expected, since no horizon has a
+  champion yet (same live state as Phase 4's verification).
+
+Phase 5 is built, deployed, and verified live. Still waiting on a real
+`notification_email` address (section 12.5) before any of this actually
+notifies anyone -- everything else is in place and working. Waiting on your
+go-ahead before starting Phase 6 (public dashboard).
