@@ -925,14 +925,20 @@ types cannot be determined after inferring.` from
 Root cause: the same Spark Connect local-inference limitation as 9.0.2's
 `_log_quality` bug, but tripped by a different shape of data. There,
 columns were empty lists with no element type to infer; here,
-`champion_version`, `champion_test_rmse`, and `predispatch_benchmark_rmse`
-are plain scalar columns that happen to be `None` for every single decision
-in this batch (no champion exists yet for any horizon, and no horizon's
-predispatch window had matched hours yet), so Spark Connect's local type
-inference has nothing to infer a type from and refuses outright. This would
-have hit the very first successful `promote_models` run on any fresh
-deployment, since there is no champion for any horizon until at least one
-promotion has already happened.
+`champion_version` and `champion_test_rmse` are plain scalar columns that
+are genuinely `None` for every decision in this batch, since no champion
+exists yet for any horizon. (`predispatch_benchmark_rmse` is a third column
+that stays `None`/absent of a real value in this same batch, but it is
+actually `float("nan")` rather than `None` -- `src/promotion/benchmark.py`
+returns `BenchmarkResult(rmse=float("nan"), ...)` when there are no matched
+hours to benchmark against, not `None` -- so on its own it would not have
+triggered Spark Connect's `_has_nulltype` check; `champion_version` and
+`champion_test_rmse` being all-`None` is what actually trips it.) Spark
+Connect's local type inference has nothing to infer a type from when every
+sampled value in a column is `None` and refuses outright. This would have
+hit the very first successful `promote_models` run on any fresh deployment,
+since there is no champion for any horizon until at least one promotion has
+already happened.
 
 Fixed the same way as 9.0.2: an explicit `StructType` schema
 (`_PROMOTION_LOG_SCHEMA`) covering all fourteen `promotion_log` columns,
@@ -950,13 +956,29 @@ replaced with the `MERGE WITH SCHEMA EVOLUTION INTO` workaround, since a
 plain `mode("append")` is both correct and serverless-safe for a table
 whose shape is fixed.
 
-Verified with a standalone local script that builds the exact failure shape
--- three decisions where `champion_version`, `champion_test_rmse`, and
-`predispatch_benchmark_rmse` are `None` in every row, matching this run's
-real data -- and confirmed `spark.createDataFrame` with the explicit schema
-succeeds and round-trips the data correctly (`None` values preserved,
-`challenger_test_rmse` values correct). Ran the full pytest suite (58
+Verified with a standalone local script that builds the actual failure
+shape -- three decisions where `champion_version`, `champion_test_rmse`,
+and `predispatch_benchmark_rmse` are all `None` in every row (a stricter
+test than the real data, which has `predispatch_benchmark_rmse` as `NaN`
+rather than `None`, but `None` is the harder case the schema has to
+handle, and it's a value this column will take in later runs once the
+distinction between "no benchmark computed" and "benchmark computed to
+NaN" is ever revisited) -- and confirmed `spark.createDataFrame` with the
+explicit schema succeeds and round-trips the data correctly (`None` values
+preserved, `challenger_test_rmse` values correct). Confirmed against the
+real run afterward too: `promote_models` logged all three decisions with
+`champion_version`/`champion_test_rmse` as `None` and
+`predispatch_benchmark_rmse` as `nan`, exactly as expected, no crash. Ran
+the full pytest suite (58
 passed) and the python3.11 compile check again, both clean.
+
+With this fix deployed, repairing run 523672739878581's `promote_models`
+task (no need to retrain -- `train_models` had already succeeded) produced
+the first fully green `train_models` + `promote_models` run end to end:
+all three horizons trained, registered a challenger, correctly determined
+no promotion was possible yet (no champion, no predispatch benchmark), and
+logged all three decisions to `workspace.silver.promotion_log` with no
+errors. This closes out Phase 3's live-deployment verification.
 
 ### 9.1 Bug found before promotion logic could be built on top of it
 
