@@ -1636,3 +1636,47 @@ nothing live to show and isn't served anywhere public yet.
    written at least one row, re-run the export workflow (or wait for the
    next hourly run) and confirm the champion card, latest forecast row, and
    (once an hour has matured) a rolling-accuracy row all appear.
+
+---
+
+## 14. Phase 7 summary (polish)
+
+### 14.1 What this phase covers
+
+Phase 7 is documentation and copy only. No pipeline code, no job definitions, no new tables.
+Two files changed, README.md and docs/index.html.
+
+### 14.2 README.md, full rewrite
+
+The old README described the original notebook based research project only. It said nothing
+about the live system this project turned into. It now opens with the live system, a link to the
+dashboard, a plain description of each job (ingestion, training, promotion, scoring, monitoring,
+publishing) and a note that all of it deploys through GitHub Actions with nothing set up by hand
+in the Databricks workspace.
+
+It also directly addresses the note from section 6 of this plan, that the old "36 percent lower
+RMSE than predispatch" style result describes a market IESO has since retired, over a fixed
+historical window, and is not a claim about how the live system performs now. The README states
+this plainly and points to the dashboard's own rolling accuracy numbers as the live, current
+figure instead. That old percentage was never actually written into this README to begin with, so
+there was nothing to remove, but the rewrite makes sure nothing like it gets added later without
+this caveat attached.
+
+The original notebook based study is kept in full further down the same file, under its own
+heading, lightly edited for wording only. Nothing about its setup instructions, data sources,
+models or results changed.
+
+### 14.3 docs/index.html, copy only
+
+The dashboard page's own build, data flow and empty state logic from Phase 6 are unchanged. Only
+the visible wording changed, to follow this phase's writing rule. The page title and heading no
+longer use a dash. The three empty state messages and the loading error message were rewritten as
+two plain sentences each instead of one sentence joined with a dash. A colon in the champion
+card's "Test RMSE" and "Predispatch" labels and in the footer's source line was removed. Missing
+values that the page used to show as a dash now show as "n/a".
+
+### 14.4 What to check
+
+Open the dashboard and confirm the heading, the empty state messages, and the champion card
+layout still read correctly. Nothing about what the page shows or when it updates changed, only
+the wording.

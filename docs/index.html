@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Ontario Zonal Price — Live Forecasts</title>
+<title>Ontario Zonal Price, Live Forecasts</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <style>
   :root {
@@ -67,7 +67,7 @@
 </head>
 <body>
 <header>
-  <h1>Ontario Zonal Price — Live Forecasts</h1>
+  <h1>Ontario Zonal Price, Live Forecasts</h1>
   <div class="subtitle" id="generated-at">Loading…</div>
 </header>
 
@@ -96,7 +96,7 @@
 <footer>
   This page is a static snapshot, refreshed hourly from the live pipeline. It
   shows exactly what the system currently has, including the state where a
-  horizon has no promoted model yet. Source:
+  horizon has no promoted model yet. The code for this project is at
   <a href="https://github.com/arjunmoitra/hoep-electricity-price-forecasting">hoep-electricity-price-forecasting</a>.
 </footer>
 
@@ -107,10 +107,10 @@ async function loadData() {
 }
 
 function fmtMoney(v) {
-  return v === null || v === undefined ? '—' : '$' + Number(v).toFixed(2);
+  return v === null || v === undefined ? 'n/a' : '$' + Number(v).toFixed(2);
 }
 function fmtNum(v, d = 2) {
-  return v === null || v === undefined ? '—' : Number(v).toFixed(d);
+  return v === null || v === undefined ? 'n/a' : Number(v).toFixed(d);
 }
 function horizonLabel(h) {
   return h + 'h ahead';
@@ -119,7 +119,7 @@ function horizonLabel(h) {
 function renderGeneratedAt(data) {
   const el = document.getElementById('generated-at');
   if (!data.generated_at) {
-    el.textContent = 'Not yet generated — waiting on the first export run.';
+    el.textContent = 'Not yet generated. Waiting on the first export run.';
     return;
   }
   const d = new Date(data.generated_at);
@@ -129,7 +129,7 @@ function renderGeneratedAt(data) {
 function renderChampions(data) {
   const container = document.getElementById('champions');
   if (!data.champions || data.champions.length === 0) {
-    container.innerHTML = '<div class="empty">No horizon has a promoted champion yet. A model becomes champion only once it beats both the previous champion and the IESO predispatch benchmark on held-out RMSE — see this project\'s promotion logic. This is expected on a freshly deployed system.</div>';
+    container.innerHTML = '<div class="empty">No horizon has a promoted champion yet. A model becomes champion only once it beats both the previous champion and the IESO predispatch benchmark on RMSE measured on data it was never trained on. See this project\'s promotion logic for the full rule. This is expected right after the system is first deployed.</div>';
     return;
   }
   const cards = data.champions.map(c => {
@@ -140,9 +140,9 @@ function renderChampions(data) {
     return `
       <div class="card">
         <div class="horizon">${horizonLabel(c.horizon)}</div>
-        <div class="headline">${c.registered_name ? c.registered_name.split('.').pop() : '—'} v${c.model_version ?? '—'}</div>
-        <div class="detail">Test RMSE: ${fmtNum(c.test_rmse)} &nbsp; Predispatch: ${fmtNum(c.predispatch_benchmark_rmse)} ${pill}</div>
-        <div class="detail">Promoted: ${c.decided_at ? new Date(c.decided_at).toLocaleDateString() : '—'}</div>
+        <div class="headline">${c.registered_name ? c.registered_name.split('.').pop() : 'n/a'} v${c.model_version ?? 'n/a'}</div>
+        <div class="detail">Test RMSE ${fmtNum(c.test_rmse)} &nbsp; Predispatch ${fmtNum(c.predispatch_benchmark_rmse)} ${pill}</div>
+        <div class="detail">Promoted ${c.decided_at ? new Date(c.decided_at).toLocaleDateString() : 'n/a'}</div>
       </div>`;
   }).join('');
   container.innerHTML = `<div class="cards">${cards}</div>`;
@@ -164,8 +164,8 @@ function renderForecasts(data) {
       <td>${horizonLabel(f.horizon)}</td>
       <td>${fmtMoney(f.predicted_price)}</td>
       <td>${f.target_date} hour ${f.target_hour}</td>
-      <td>${f.model_type ?? '—'}</td>
-      <td>${f.scored_at ? new Date(f.scored_at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '—'}</td>
+      <td>${f.model_type ?? 'n/a'}</td>
+      <td>${f.scored_at ? new Date(f.scored_at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : 'n/a'}</td>
     </tr>`).join('');
   container.innerHTML = `
     <div class="table-wrap">
@@ -179,7 +179,7 @@ function renderForecasts(data) {
 function renderAccuracy(data) {
   const container = document.getElementById('accuracy');
   if (!data.accuracy || data.accuracy.length === 0) {
-    container.innerHTML = '<div class="empty">No rolling accuracy yet — this needs forecasts whose target hour has already settled against the actual price, so it fills in gradually once a champion exists.</div>';
+    container.innerHTML = '<div class="empty">No rolling accuracy yet. This needs forecasts whose target hour has already settled against the actual price, so it fills in gradually once a champion exists.</div>';
     return;
   }
   const rows = data.accuracy.map(a => `
@@ -241,7 +241,7 @@ loadData().then(data => {
   renderAccuracy(data);
   renderActualsChart(data);
 }).catch(err => {
-  document.getElementById('generated-at').textContent = 'Could not load dashboard data: ' + err;
+  document.getElementById('generated-at').textContent = 'Could not load dashboard data. ' + err;
 });
 </script>
 </body>
