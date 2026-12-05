@@ -1165,13 +1165,23 @@ WHERE rn = 1;
 ```
 
 This keeps exactly one row per key (the highest version number, matching
-the live dedup logic's own tie-break rule) and would take the table from
-23,856 rows down to its true 2,232. I did not run this myself. Attempting
-it through the browser-driven SQL editor was blocked outright by an
-automatic safety check on destructive table-rewriting actions, which is
-the right call for something that replaces an entire live table. You can
-run the statement above yourself in the SQL editor, or tell me to proceed
-and I will treat it as your explicit go-ahead and run it the same way.
+the live dedup logic's own tie-break rule). On my first attempt, running it
+through the browser-driven SQL editor was blocked outright by an automatic
+safety check on destructive table-rewriting actions, which was the right
+call for something that replaces an entire live table without an explicit
+go-ahead on record.
+
+**Update: applied, with your explicit go-ahead.** Before running it, I
+first created a safety-net backup, `workspace.silver.predispatch_asof_backup_20261204`,
+a full copy of the table as it stood before the cleanup, so the original
+duplicated data is still recoverable if ever needed. I then ran the cleanup
+query above. Verified immediately after: `COUNT(*)` and
+`COUNT(DISTINCT delivery_date, delivery_hour, published_at)` on the table
+now both return the same number (2,304, slightly higher than the 2,232 seen
+during the EDA itself since a little more real predispatch data had landed
+in the meantime), confirming zero duplicate rows remain. The backup table
+can be dropped once you're comfortable the cleanup held up, but I am
+leaving that to you rather than deleting it myself.
 
 ### 10.3 Missing hours, explained
 
@@ -1236,11 +1246,11 @@ The data is clean in the ways that matter for modeling: no nulls, no
 out-of-range prices or demand, no contradictory values under the same key
 anywhere, and the missing-hour gaps are all explained by either the
 pipeline's own start-up or by today being in progress. The one real issue
-is the `predispatch_asof` row duplication in 10.2, which is a one-time
+was the `predispatch_asof` row duplication in 10.2, a one-time
 write-duplication bug from before today's fixes, already fixed going
-forward, with a cleanup query ready and waiting on your go-ahead.
+forward, and now cleaned up in the live table too (backup kept, verified
+zero duplicates remain).
 
-Say go on 10.2's cleanup and on Phase 4, and I will run the cleanup query
-and then start Phase 4 (the forecasts table), walking through the
+Say go and I'll start Phase 4 (the forecasts table), walking through the
 hourly-vs-daily-batch scoring tradeoff first so you can choose before I
 build it.
