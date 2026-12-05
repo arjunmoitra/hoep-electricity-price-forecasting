@@ -255,6 +255,11 @@ in Phase 4, and will lay out the tradeoff again there with real numbers once ing
   April 2025 test window; it is not a promise about the new Ontario Zonal Price series, and the
   README/dashboard copy in Phase 7 should say so rather than carrying the old number forward
   unqualified.
+- (From the EDA in section 10) `data_quality_log`'s per-day checks only look at completeness and
+  duplicates within one day's own batch, not cumulative duplicates across the table's entire
+  history, which is exactly why the `predispatch_asof` write-duplication bug in section 10.2 went
+  undetected. Phase 5's monitoring should add a periodic full-table duplicate check against each
+  silver table's merge key, not just rely on the existing per-day log.
 
 ---
 
