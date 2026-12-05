@@ -1,0 +1,56 @@
+name: Export dashboard data
+
+# Pulls a small JSON snapshot out of the live Databricks tables and commits
+# it to docs/data/latest.json, which docs/index.html (served by GitHub
+# Pages) fetches client-side. See scripts/export_dashboard_data.py for why
+# this pulls from here rather than Databricks pushing to the repo.
+#
+# Runs hourly, offset to :20 past so it has time to settle after ingestion
+# and scoring finish (hoep_ingestion runs at :05 past -- see
+# resources/ingestion_job.yml -- and the first run of any newly-added task
+# can take a few minutes the very first time its environment installs its
+# dependencies, PLAN.md Phase 4 section 11.5).
+on:
+  schedule:
+    - cron: "20 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      # Not a secret (it's just an endpoint path, not a credential -- the
+      # token above is what actually authenticates), but it lives as a repo
+      # variable rather than a hard-coded value here so it isn't baked into
+      # this file and can be changed without a code change if the SQL
+      # warehouse is ever recreated. See PLAN.md Phase 6 section for the
+      # exact value and where to set it.
+      DATABRICKS_HTTP_PATH: ${{ vars.DATABRICKS_HTTP_PATH }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install export dependencies
+        run: pip install databricks-sql-connector
+
+      - name: Export dashboard snapshot
+        run: python scripts/export_dashboard_data.py docs/data/latest.json
+
+      - name: Commit updated snapshot if it changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- docs/data/latest.json; then
+            echo "No change in dashboard data, nothing to commit."
+          else
+            git add docs/data/latest.json
+            git commit -m "Update dashboard data snapshot"
+            git push
+          fi

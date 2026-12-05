@@ -1535,3 +1535,104 @@ Phase 5 is built, deployed, and verified live. Still waiting on a real
 `notification_email` address (section 12.5) before any of this actually
 notifies anyone -- everything else is in place and working. Waiting on your
 go-ahead before starting Phase 6 (public dashboard).
+
+---
+
+## 13. Phase 6 summary (public dashboard)
+
+### 13.1 Design call: GitHub Actions pulls data, Databricks never pushes
+
+Section 4's original architecture diagram sketched "Export job" inside
+Databricks pushing to "GitHub Pages." Built it the other way around instead:
+a scheduled GitHub Actions workflow queries the live Databricks SQL
+warehouse directly (`databricks-sql-connector`) and commits the result into
+this repo, which GitHub Pages serves as a static site.
+
+Reasons: `DATABRICKS_HOST`/`DATABRICKS_TOKEN` already exist as GitHub
+Actions secrets (used by `cd.yml` since Phase 1), so pulling from here needs
+no new credential on either side. The reverse direction, a Databricks job
+calling the GitHub API to commit a file, would need a GitHub token stored as
+a *Databricks* secret instead -- a second credential to create and rotate,
+for no real benefit, and reaching api.github.com from a Free Edition
+serverless job is something I never tried and can't assume works. Pulling
+from a normal GitHub-hosted runner avoids both problems entirely.
+
+### 13.2 What got built
+
+- **`scripts/export_dashboard_data.py`** -- a small, deliberately simple
+  script, not a Databricks job: three read-only SQL queries (latest
+  promoted champion per horizon from `promotion_log`, recent rows from
+  `gold.forecasts`, the latest row per `(horizon, window_days)` from
+  `gold.forecast_accuracy`, and the last 10 days of actual prices from
+  `ontario_zonal_price_hourly`), converted straight to JSON. No
+  pure-logic/job-entrypoint split like `inference.py`/`accuracy.py` --
+  there's no leakage-prone join or windowing logic here worth hiding a bug
+  in, just a straight read, so it isn't unit-tested the way those are
+  (documented in the script's own docstring, not a silent omission).
+  Every query treats `TABLE_OR_VIEW_NOT_FOUND` as "no data yet," not a
+  failure, so a freshly deployed system with no champion produces an empty,
+  honest snapshot instead of a broken Actions run.
+- **`docs/index.html`** -- a single self-contained static page (Chart.js
+  from a CDN for the one chart, everything else plain HTML/CSS/JS), fetching
+  `data/latest.json` client-side. Every section has an explicit empty state
+  ("No horizon has a promoted champion yet," "No scored forecasts yet," ...)
+  rather than silently rendering nothing -- this system is expected to show
+  exactly that state today (Phase 4/5's live verification), and a dashboard
+  that looks broken under its own documented normal state would be worse
+  than one that explains what it's waiting for.
+- **`docs/data/latest.json`** -- committed as a seed placeholder
+  (`generated_at: null`) so the page works correctly before the export
+  workflow's first successful run, rather than 404ing on first load.
+- **`.github/workflows/export-dashboard.yml`** -- hourly at :20 past
+  (offset from ingestion's :05-past schedule so it reads data from this
+  hour, not the previous one), plus `workflow_dispatch` for a manual run.
+  Commits `docs/data/latest.json` only when it actually changed, so an hour
+  with nothing new doesn't produce an empty commit.
+
+### 13.3 Needs your input -- two settings I cannot change myself
+
+I have push access to this repo (I've been committing and pushing directly
+all project), but both of the following are account/repo *settings* that my
+GitHub access here is explicitly blocked from touching through this proxy
+(confirmed live: `gh api repos/.../pages` and the repo-variables endpoint
+both came back "Access to this GitHub API path is not permitted through
+this proxy"). Both are quick:
+
+1. **Add a repository variable** so the export workflow knows which SQL
+   warehouse to query: GitHub repo -> **Settings -> Secrets and variables ->
+   Actions -> Variables tab -> New repository variable**. Name:
+   `DATABRICKS_HTTP_PATH`. Value: the SQL warehouse's **HTTP Path**, found
+   in Databricks under **Compute -> SQL Warehouses -> (your warehouse) ->
+   Connection details** -- it looks like `/sql/1.0/warehouses/<id>`. I'd
+   normally go get this value myself via the browser and hand you the exact
+   string, but the Databricks browser session timed out during this
+   session's pause and needs you to sign back in before I can see it again
+   -- if you'd rather just copy the HTTP Path yourself from that Connection
+   details screen, that's faster than re-authenticating a browser session
+   just for me to read one string. Not a secret, just an identifier; the
+   token already configured is what actually authenticates.
+2. **Enable GitHub Pages**: repo -> **Settings -> Pages -> Build and
+   deployment -> Source: "Deploy from a branch" -> Branch: `main`, folder:
+   `/docs` -> Save**. Once saved, GitHub shows the live URL (something like
+   `https://arjunmoitra.github.io/hoep-electricity-price-forecasting/`) --
+   that's the dashboard link.
+
+Until both are done, `docs/index.html` exists and is correct, but has
+nothing live to show and isn't served anywhere public yet.
+
+### 13.4 What to check once you've done the above
+
+1. Trigger the workflow manually once (Actions tab -> "Export dashboard
+   data" -> Run workflow) rather than waiting up to an hour for the next
+   `:20` run, and confirm it succeeds and commits an updated
+   `docs/data/latest.json`.
+2. Open the Pages URL and confirm the page loads and shows the current
+   honest state -- given no champion exists yet (Phase 4/5), that means the
+   "No horizon has a promoted champion yet" / "No scored forecasts yet"
+   messages, and a chart of the last 10 days of actual price with no
+   forecast overlay yet. This is correct, not broken.
+3. Once a weekly retrain promotes a first champion (Phase 3's
+   `hoep_training` job) and `hoep_ingestion`'s `score_models` task has
+   written at least one row, re-run the export workflow (or wait for the
+   next hourly run) and confirm the champion card, latest forecast row, and
+   (once an hour has matured) a rolling-accuracy row all appear.

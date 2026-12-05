@@ -1,0 +1,8 @@
+{
+  "generated_at": null,
+  "champions": [],
+  "forecasts": [],
+  "accuracy": [],
+  "recent_actuals": [],
+  "note": "Seed placeholder committed before the export workflow's first successful run. Replaced automatically on schedule once DATABRICKS_HTTP_PATH is configured (see PLAN.md Phase 6 section)."
+}

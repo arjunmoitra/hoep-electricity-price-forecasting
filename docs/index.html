@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ontario Zonal Price — Live Forecasts</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0b1220;
+    --panel: #121a2b;
+    --panel-border: #1f2b44;
+    --text: #e6edf7;
+    --muted: #8b9ac2;
+    --accent: #5aa9ff;
+    --good: #4cd4a0;
+    --warn: #e8b74b;
+    --bad: #ef6f6c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.5;
+  }
+  header {
+    padding: 2rem 1.5rem 1rem;
+    max-width: 1100px;
+    margin: 0 auto;
+  }
+  h1 { margin: 0 0 0.25rem; font-size: 1.6rem; }
+  .subtitle { color: var(--muted); font-size: 0.95rem; }
+  main { max-width: 1100px; margin: 0 auto; padding: 0 1.5rem 3rem; }
+  section { margin-top: 2rem; }
+  h2 { font-size: 1.1rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.75rem; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 1rem 1.25rem;
+  }
+  .card .horizon { font-size: 0.85rem; color: var(--muted); text-transform: uppercase; }
+  .card .headline { font-size: 1.4rem; margin: 0.25rem 0; }
+  .card .detail { font-size: 0.85rem; color: var(--muted); }
+  .empty {
+    background: var(--panel);
+    border: 1px dashed var(--panel-border);
+    border-radius: 10px;
+    padding: 1.25rem;
+    color: var(--muted);
+    font-size: 0.95rem;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--panel-border); }
+  th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+  .table-wrap { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 10px; overflow: hidden; }
+  .chart-wrap { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 10px; padding: 1rem; height: 320px; }
+  footer { max-width: 1100px; margin: 0 auto; padding: 1.5rem; color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--panel-border); }
+  footer a { color: var(--accent); }
+  .pill { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+  .pill.good { background: rgba(76, 212, 160, 0.15); color: var(--good); }
+  .pill.bad { background: rgba(239, 111, 108, 0.15); color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ontario Zonal Price — Live Forecasts</h1>
+  <div class="subtitle" id="generated-at">Loading…</div>
+</header>
+
+<main>
+  <section>
+    <h2>Current Champions</h2>
+    <div id="champions"></div>
+  </section>
+
+  <section>
+    <h2>Latest Forecasts</h2>
+    <div id="forecasts"></div>
+  </section>
+
+  <section>
+    <h2>Recent Actual Price</h2>
+    <div class="chart-wrap"><canvas id="actuals-chart"></canvas></div>
+  </section>
+
+  <section>
+    <h2>Rolling Accuracy</h2>
+    <div id="accuracy"></div>
+  </section>
+</main>
+
+<footer>
+  This page is a static snapshot, refreshed hourly from the live pipeline. It
+  shows exactly what the system currently has, including the state where a
+  horizon has no promoted model yet. Source:
+  <a href="https://github.com/arjunmoitra/hoep-electricity-price-forecasting">hoep-electricity-price-forecasting</a>.
+</footer>
+
+<script>
+async function loadData() {
+  const res = await fetch('data/latest.json?_=' + Date.now());
+  return res.json();
+}
+
+function fmtMoney(v) {
+  return v === null || v === undefined ? '—' : '$' + Number(v).toFixed(2);
+}
+function fmtNum(v, d = 2) {
+  return v === null || v === undefined ? '—' : Number(v).toFixed(d);
+}
+function horizonLabel(h) {
+  return h + 'h ahead';
+}
+
+function renderGeneratedAt(data) {
+  const el = document.getElementById('generated-at');
+  if (!data.generated_at) {
+    el.textContent = 'Not yet generated — waiting on the first export run.';
+    return;
+  }
+  const d = new Date(data.generated_at);
+  el.textContent = 'Last updated ' + d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) + ' (your local time)';
+}
+
+function renderChampions(data) {
+  const container = document.getElementById('champions');
+  if (!data.champions || data.champions.length === 0) {
+    container.innerHTML = '<div class="empty">No horizon has a promoted champion yet. A model becomes champion only once it beats both the previous champion and the IESO predispatch benchmark on held-out RMSE — see this project\'s promotion logic. This is expected on a freshly deployed system.</div>';
+    return;
+  }
+  const cards = data.champions.map(c => {
+    const beatsBenchmark = c.predispatch_benchmark_rmse != null && c.test_rmse != null && c.test_rmse < c.predispatch_benchmark_rmse;
+    const pill = c.predispatch_benchmark_rmse == null
+      ? ''
+      : `<span class="pill ${beatsBenchmark ? 'good' : 'bad'}">${beatsBenchmark ? 'beats predispatch' : 'behind predispatch'}</span>`;
+    return `
+      <div class="card">
+        <div class="horizon">${horizonLabel(c.horizon)}</div>
+        <div class="headline">${c.registered_name ? c.registered_name.split('.').pop() : '—'} v${c.model_version ?? '—'}</div>
+        <div class="detail">Test RMSE: ${fmtNum(c.test_rmse)} &nbsp; Predispatch: ${fmtNum(c.predispatch_benchmark_rmse)} ${pill}</div>
+        <div class="detail">Promoted: ${c.decided_at ? new Date(c.decided_at).toLocaleDateString() : '—'}</div>
+      </div>`;
+  }).join('');
+  container.innerHTML = `<div class="cards">${cards}</div>`;
+}
+
+function renderForecasts(data) {
+  const container = document.getElementById('forecasts');
+  if (!data.forecasts || data.forecasts.length === 0) {
+    container.innerHTML = '<div class="empty">No scored forecasts yet. Forecasts only start once a horizon has a promoted champion, and are written hourly right after each ingestion run.</div>';
+    return;
+  }
+  // Most recent forecast per horizon, forecasts array is already ordered by scored_at desc.
+  const latestByHorizon = {};
+  for (const f of data.forecasts) {
+    if (!(f.horizon in latestByHorizon)) latestByHorizon[f.horizon] = f;
+  }
+  const rows = Object.values(latestByHorizon).sort((a, b) => a.horizon - b.horizon).map(f => `
+    <tr>
+      <td>${horizonLabel(f.horizon)}</td>
+      <td>${fmtMoney(f.predicted_price)}</td>
+      <td>${f.target_date} hour ${f.target_hour}</td>
+      <td>${f.model_type ?? '—'}</td>
+      <td>${f.scored_at ? new Date(f.scored_at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '—'}</td>
+    </tr>`).join('');
+  container.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Horizon</th><th>Predicted Price</th><th>Target Hour</th><th>Model</th><th>Scored At</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+function renderAccuracy(data) {
+  const container = document.getElementById('accuracy');
+  if (!data.accuracy || data.accuracy.length === 0) {
+    container.innerHTML = '<div class="empty">No rolling accuracy yet — this needs forecasts whose target hour has already settled against the actual price, so it fills in gradually once a champion exists.</div>';
+    return;
+  }
+  const rows = data.accuracy.map(a => `
+    <tr>
+      <td>${horizonLabel(a.horizon)}</td>
+      <td>Last ${a.window_days}d</td>
+      <td>${fmtNum(a.rmse)}</td>
+      <td>${fmtNum(a.mae)}</td>
+      <td>${a.n_obs}</td>
+    </tr>`).join('');
+  container.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Horizon</th><th>Window</th><th>RMSE</th><th>MAE</th><th># Observations</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+function renderActualsChart(data) {
+  const ctx = document.getElementById('actuals-chart');
+  if (!data.recent_actuals || data.recent_actuals.length === 0) {
+    ctx.closest('.chart-wrap').innerHTML = '<div class="empty">No recent price data to chart yet.</div>';
+    return;
+  }
+  const labels = data.recent_actuals.map(r => `${r.delivery_date} h${r.delivery_hour}`);
+  const values = data.recent_actuals.map(r => r.ontario_zonal_price);
+  new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        label: 'Ontario Zonal Price ($/MWh)',
+        data: values,
+        borderColor: '#5aa9ff',
+        backgroundColor: 'rgba(90, 169, 255, 0.1)',
+        pointRadius: 0,
+        borderWidth: 1.5,
+        tension: 0.2,
+        fill: true,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { ticks: { maxTicksLimit: 8, color: '#8b9ac2' }, grid: { color: '#1f2b44' } },
+        y: { ticks: { color: '#8b9ac2' }, grid: { color: '#1f2b44' } },
+      },
+      plugins: { legend: { labels: { color: '#e6edf7' } } },
+    },
+  });
+}
+
+loadData().then(data => {
+  renderGeneratedAt(data);
+  renderChampions(data);
+  renderForecasts(data);
+  renderAccuracy(data);
+  renderActualsChart(data);
+}).catch(err => {
+  document.getElementById('generated-at').textContent = 'Could not load dashboard data: ' + err;
+});
+</script>
+</body>
+</html>
