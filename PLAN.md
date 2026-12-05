@@ -1357,3 +1357,37 @@ discover.
    "missing an artifact scoring needs" -- expected only for a GRU champion
    registered before this phase's scaler-persistence fix, and self-resolving
    at that horizon's next retrain.
+
+### 11.5 Live verification, done this session
+
+Pushed commit `43302f5` and confirmed both CI and CD (`databricks bundle
+deploy -t prod`) went green. The deploy log showed `Created schemas.gold`
+and `Updated jobs.hoep_ingestion` with the new `score_models` task wired in,
+alongside the new `scoring_env` (torch, mlflow, sqlalchemy<2.1, scikit-learn,
+pandas, numpy -- 6 dependencies).
+
+Manually ran `hoep_ingestion` end to end (run ID `1104418473419445`) to see
+the new task live rather than waiting for the next scheduled hour. All four
+bronze and four silver tasks succeeded as before, then `score_models` ran
+after them, installed `scoring_env`'s dependencies for the first time (torch
+alone is a 483.6 MB download, so this one run took about 3 minutes just for
+the install; later runs reuse the cached environment and should be much
+faster), and printed exactly the expected output:
+
+```
+[score_job] horizon 1: no champion yet, skipping
+[score_job] horizon 2: no champion yet, skipping
+[score_job] horizon 3: no champion yet, skipping
+[score_job] no forecasts to write this run (no champions scorable yet)
+```
+
+The whole job run succeeded in 4m 12s. This confirms the scoring code
+actually runs against live Unity Catalog tables, correctly finds no champion
+yet for any horizon (matching the live `promotion_log` state), and exits
+cleanly instead of crashing or writing bad rows. `gold.forecasts` does not
+exist yet, which is correct -- it gets created on the first run that
+actually has a champion to score. Item 2 and 3 above remain open until a
+future weekly retrain promotes a first champion.
+
+Phase 4 is built, deployed, and verified live. Waiting on your go-ahead
+before starting Phase 5 (monitoring/alerts).
