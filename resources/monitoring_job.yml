@@ -1,0 +1,67 @@
+# Daily monitoring job (Phase 5).
+#
+# Two independent tasks, deliberately NOT chained with depends_on: a bug
+# found by check_duplicates has nothing to do with whether
+# check_forecast_accuracy can run, and vice versa, so one failing must never
+# block or skip the other. Both also run in their own lightweight
+# environment (pandas/numpy only) rather than reusing scoring_env/
+# training_env's torch+mlflow -- neither monitoring task loads a model, and
+# there's no reason to pay that first-run multi-minute torch install (see
+# PLAN.md Phase 4 section 11.5) for a job that never needs it.
+#
+# Scheduled once a day, not hourly: a duplicate key sits in a table until the
+# underlying bug is fixed regardless of how often this checks, and a 7/30-day
+# rolling RMSE barely moves hour to hour -- checking more often than a human
+# could act on the result would just be wasted compute (PLAN.md Phase 5
+# section has the full reasoning, same kind of cadence call as Phase 4's
+# hourly-vs-daily scoring decision).
+resources:
+  jobs:
+    hoep_monitoring:
+      name: hoep-monitoring
+      description: >
+        Daily: (1) check every silver table for duplicate rows under its own
+        merge key, across its ENTIRE history, not just the day's freshly
+        merged batch -- closes the monitoring gap that let the
+        predispatch_asof write-duplication (PLAN.md section 10.2) go
+        undetected for as long as it did. (2) compute rolling 7-day/30-day
+        RMSE and MAE per horizon from gold.forecasts against actual realized
+        prices, written to gold.forecast_accuracy. A found duplicate fails
+        its task on purpose, so the email_notifications.on_failure below
+        actually fires; forecast accuracy is reported, not alarmed on, since
+        a single noisy rolling window is not evidence of a bug the way a
+        duplicate key always is.
+      schedule:
+        quartz_cron_expression: "0 0 7 * * ?" # 07:00 UTC daily
+        timezone_id: UTC
+        pause_status: UNPAUSED
+
+      email_notifications:
+        on_failure:
+          - ${var.notification_email}
+
+      environments:
+        - environment_key: monitoring_env
+          spec:
+            client: "2"
+            dependencies:
+              - pandas
+              - numpy
+
+      tasks:
+        - task_key: check_duplicates
+          environment_key: monitoring_env
+          spark_python_task:
+            python_file: ../src/monitoring/duplicate_check.py
+            parameters:
+              - ${var.catalog}
+              - ${var.silver_schema}
+
+        - task_key: check_forecast_accuracy
+          environment_key: monitoring_env
+          spark_python_task:
+            python_file: ../src/monitoring/accuracy_job.py
+            parameters:
+              - ${var.catalog}
+              - ${var.silver_schema}
+              - ${var.gold_schema}

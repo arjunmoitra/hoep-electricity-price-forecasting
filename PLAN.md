@@ -1391,3 +1391,119 @@ future weekly retrain promotes a first champion.
 
 Phase 4 is built, deployed, and verified live. Waiting on your go-ahead
 before starting Phase 5 (monitoring/alerts).
+
+---
+
+## 12. Phase 5 summary (monitoring/alerts)
+
+### 12.1 Design call: job-failure emails instead of Databricks SQL Alerts
+
+Section 5 item 4 flagged this as an open question for Phase 5: whether
+Free Edition's job-failure notifications and SQL alerts are enough, or
+whether something more is needed. The call made here is to use job-level
+`email_notifications.on_failure` (already wired on `hoep_ingestion` and
+`hoep_training` since Phase 1, just never actually triggered by anything)
+as the one alerting mechanism, and not build against a separate Databricks
+SQL Alert object.
+
+Reasons: a SQL Alert is tied to a saved query and configured through the
+SQL Editor UI or a separate API, its support under Asset Bundles is not
+something I could verify without deploying and clicking through it myself,
+and Free Edition's exact feature set here is narrower and less documented
+than paid tiers. Job-failure email is a mechanism this project has already
+proven works end to end (declared in YAML, deployed by CD, no UI step). So
+instead of alerting via a SQL condition on a saved query, the monitoring
+jobs below simply `raise` when they find something that is unambiguously
+wrong, which fails the task and fires the same email every other job
+failure in this bundle already would.
+
+### 12.2 What got built
+
+- **`src/monitoring/duplicate_check.py`** -- the fix for the exact gap this
+  session's EDA found (section 10.2/6): `data_quality_log` only ever checks
+  completeness and duplicates within one day's freshly-merged batch, never
+  cumulative duplicates across a silver table's entire history. This job
+  re-derives each table's merge key from
+  `src/silver/merge_job.LATEST_WINS_REPORTS`/`ASOF_REPORTS` (not a second
+  hard-coded copy, so the two can't silently drift apart), runs a `GROUP BY
+  ... HAVING COUNT(*) > 1` over each table's full history, logs the result
+  to a new `silver.duplicate_check_log` table (one append-only row per
+  table per run, same style as `data_quality_log`), and **raises** if any
+  table has even one duplicate key -- an unambiguous bug, not something to
+  silently note and move on from.
+- **`src/monitoring/accuracy.py`** + **`accuracy_job.py`** -- pure
+  pandas/numpy join-and-aggregate logic (`join_forecasts_to_actuals`,
+  `rolling_rmse`), same no-Spark-dependency separation as
+  `src/features/engineering.py` and `src/scoring/inference.py`, covered by
+  7 new pytest cases. The job joins `gold.forecasts` to the actual realized
+  price (`silver.ontario_zonal_price_hourly`) on `(target_date,
+  target_hour)`, computes rolling RMSE/MAE per horizon over the last 7 and
+  30 days, and writes to a new `gold.forecast_accuracy` table. The join is
+  deliberately an inner join: a forecast whose target hour hasn't settled
+  yet is excluded, not treated as right or wrong, since scoring it either
+  way would quietly corrupt every number this system reports about its own
+  accuracy. A horizon with zero matured observations in a window is left
+  out of the result, not zero-filled, so "no data yet" can never be
+  mistaken for "perfect forecasts."
+- **New `hoep_monitoring` job** (`resources/monitoring_job.yml`), daily at
+  07:00 UTC, with `check_duplicates` and `check_forecast_accuracy` as two
+  *independent* tasks (no `depends_on` between them -- a bug found by one
+  has nothing to do with whether the other can run, so one failing must
+  never block or skip the other). Both run in a new lightweight
+  `monitoring_env` (pandas/numpy only), not `scoring_env`/`training_env`'s
+  torch+mlflow -- neither task loads a model, so there's no reason to pay
+  that first-run multi-minute torch install (section 11.5) for a job that
+  never needs it. `email_notifications.on_failure` wired the same way as
+  the other two jobs.
+
+### 12.3 Why daily, not hourly
+
+A duplicate key sits in a table until the underlying bug is fixed,
+regardless of how often anyone looks, and a 7/30-day rolling RMSE barely
+moves hour to hour. Checking either one more often than a human could
+realistically act on the result would just be wasted compute -- the same
+kind of cadence judgment call as Phase 4's hourly-vs-daily scoring
+decision (section 4.3), reasoned the same way rather than defaulting to
+"hourly because everything else here is hourly."
+
+### 12.4 Why accuracy is reported, not alarmed on
+
+`duplicate_check.py` raises on any duplicate because a duplicate key is
+always a bug with a known cause. Forecast accuracy is different: a rolling
+RMSE is inherently noisy, especially early on with few matured
+observations, and auto-failing the task whenever it crosses some threshold
+would produce false-alarm emails long before there's enough data to trust
+the signal. `gold.forecast_accuracy` is written every day either way, so
+the numbers are there to look at (or to build an actual degradation check
+against once there's enough history to know what "normal" noise looks
+like), but this phase does not wire a hard failure to it.
+
+### 12.5 Needs your input: notification email
+
+`databricks.yml` has had a `notification_email` variable since Phase 1
+(default `""`, "Set per target"), already referenced by
+`email_notifications.on_failure` on all three jobs now -- but nothing has
+ever set it to a real address, so right now a job failure notifies no one.
+This isn't a secret, so once you tell me the address you want these sent
+to, I'll add it directly as a `targets.prod` variable override in
+`databricks.yml` and push it. No login or click-through needed in the
+Databricks UI for this one.
+
+### 12.6 What to check
+
+1. `hoep_monitoring` should appear as a new job in the Databricks UI under
+   **Workflows**, scheduled for 07:00 UTC daily, with two tasks.
+2. After its first run, check **Catalog → `workspace` → `silver` →
+   `duplicate_check_log`** exists, with one clean row per silver table
+   (`ontario_zonal_price_hourly`, `dayahead_hourly_ontario_zonal_price`,
+   `demand_hourly`, `predispatch_asof`) -- all should read `is_clean =
+   true` given the EDA cleanup already ran (section 10.2).
+3. Given `gold.forecasts` is still empty (no champion promoted yet, section
+   11.5), `check_forecast_accuracy` is expected to print "gold.forecasts
+   does not exist yet" and exit cleanly with nothing written -- this is
+   correct, not a bug, same as Phase 4's first live runs.
+4. Once a champion exists and has scored enough hours to have matured
+   actuals, confirm `gold.forecast_accuracy` gets one row per
+   `(horizon, window_days)` per day, and that re-running the job on the
+   same day updates that day's row rather than duplicating it (the MERGE
+   behavior, same idempotent-write pattern as `gold.forecasts` itself).
