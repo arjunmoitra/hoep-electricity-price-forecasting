@@ -4,7 +4,9 @@ resources:
       name: hoep-ingestion-bronze-to-silver
       description: >
         Hourly: fetch new IESO files for each report into bronze, then parse
-        and merge into silver. No cluster spec on any task -- Free Edition
+        and merge into silver, then (Phase 4) score each horizon's current
+        champion model against the freshly-merged data and write to
+        gold.forecasts. No cluster spec on any task -- Free Edition
         serverless is the only compute Databricks will offer here anyway.
         Every task still needs an explicit serverless environment, though --
         omitting both a cluster spec AND an environment isn't "use serverless
@@ -29,6 +31,22 @@ resources:
             # bronze_job.py/merge_job.py only need pyspark (already in the
             # serverless base image) and the standard library -- no extra
             # pip dependencies to declare here, unlike the training job.
+
+        - environment_key: scoring_env
+          spec:
+            client: "2"
+            dependencies:
+              - torch
+              - mlflow
+              # Same sqlalchemy pin as training_job.yml's training_env, same
+              # reason: mlflow pulls it in transitively, and the latest
+              # 2.1.x has no prebuilt wheel on this workspace's architecture
+              # (see resources/training_job.yml's comment for the full
+              # ERROR_INVALID_PYPROJECT_TOML story).
+              - sqlalchemy<2.1
+              - scikit-learn
+              - pandas
+              - numpy
 
       tasks:
         - task_key: bronze_realtime
@@ -114,3 +132,31 @@ resources:
               - ${var.catalog}
               - ${var.bronze_schema}
               - ${var.silver_schema}
+
+        # Phase 4: hourly scoring. Depends on all four silver_* tasks (not
+        # just realtime/demand, which is all scoring actually reads) so it
+        # always runs after this hour's full ingestion cycle has settled,
+        # rather than racing ahead on a partially-updated silver layer. No
+        # "description:" field on the task itself -- every other task in this
+        # file communicates its own context via a comment rather than that
+        # field, and this isn't the place to find out whether it's supported.
+        - task_key: score_models
+          depends_on:
+            - task_key: silver_realtime
+            - task_key: silver_predispatch
+            - task_key: silver_dayahead
+            - task_key: silver_demand
+          # Needs mlflow/torch/scikit-learn to load whichever model flavor is
+          # champion for a given horizon, same dependency set as
+          # hoep_training's training_env (resources/training_job.yml) --
+          # scoring never trains anything, but loading a logged GRU model
+          # still needs torch installed, and loading its scaler artifacts
+          # needs scikit-learn.
+          environment_key: scoring_env
+          spark_python_task:
+            python_file: ../src/scoring/score_job.py
+            parameters:
+              - ${var.catalog}
+              - ${var.silver_schema}
+              - ${var.models_schema}
+              - ${var.gold_schema}

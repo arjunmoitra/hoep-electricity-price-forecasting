@@ -295,6 +295,19 @@ def train_gru(
             input_example=example_input,
         )
 
+        # Found while building Phase 4 (scoring): scaler_X/scaler_y were fit
+        # here and returned in this function's dict, but never persisted
+        # anywhere -- that dict dies with the training job's Python process.
+        # Unlike Random Forest, the GRU cannot be scored correctly without
+        # these exact fitted scalers (its raw [price, demand_lag_1,
+        # ontario_demand_lag_1] input is meaningless to the network unscaled,
+        # and a freshly-refit scaler at scoring time would not match what
+        # the model was actually trained on). Logging them as sklearn-flavor
+        # run artifacts, alongside the model, so src/scoring/score_job.py can
+        # load the exact scalers this specific run used.
+        mlflow.sklearn.log_model(scaler_X, artifact_path="scaler_X")
+        mlflow.sklearn.log_model(scaler_y, artifact_path="scaler_y")
+
         return {
             "run_id": run.info.run_id,
             "model": final_model,

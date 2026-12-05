@@ -1254,3 +1254,106 @@ zero duplicates remain).
 Say go and I'll start Phase 4 (the forecasts table), walking through the
 hourly-vs-daily-batch scoring tradeoff first so you can choose before I
 build it.
+
+## 11. Phase 4 summary (forecasts table)
+
+You chose hourly scoring over daily batch, for the leakage reason laid out
+in section 4.3 and repeated with real numbers before this phase started:
+ingestion already runs hourly, and scoring right after each run, using only
+data available at that moment, is the only version that is honest about
+"ahead of time" evaluation.
+
+### 11.1 A real gap found while building, before any code ran live: the GRU's scaler was never saved
+
+`src/training/gru.py` fits `scaler_X` and `scaler_y` (both `StandardScaler`)
+during training and uses them to scale inputs and inverse-scale outputs, but
+only ever returns them in a plain Python dict that dies with the training
+job's process. Nothing persisted them. Random Forest has no such problem
+(tree models here are trained on raw, unscaled features), so this only
+surfaced while actually building the scoring path for the GRU, not during
+Phase 2's training work.
+
+This matters because the GRU's raw input, `[price, demand_lag_1,
+ontario_demand_lag_1]`, is meaningless to the trained network unscaled, and
+refitting a fresh scaler at scoring time would not match what the model was
+actually trained on, silently producing wrong forecasts with no error. Fixed
+by logging both scalers as sklearn-flavor MLflow run artifacts
+(`scaler_X`, `scaler_y`) in the same run as the model, right after
+`mlflow.pytorch.log_model`, so scoring can load the exact scaler a given run
+used. Any GRU version registered before this fix has no such artifacts;
+`src/scoring/score_job.py` catches that case (`MlflowException` from the
+missing-artifact load) and skips that horizon for the run with a clear
+message rather than crashing, until the next weekly retrain replaces it.
+
+### 11.2 What got built
+
+- **`src/scoring/inference.py`** -- pure pandas/numpy, no Spark/MLflow/torch
+  dependency, same separation as `src/features/engineering.py` so the
+  easiest place to hide an off-by-one is covered by plain pytest:
+  - `latest_rf_features` -- the single most recent forecast-origin row with
+    every Random Forest feature populated (no lag/rolling/demand-lag
+    burn-in), as a one-row DataFrame in the exact column order training
+    used.
+  - `latest_gru_window` -- the most recent 168 hours of
+    `[price, demand_lag_1, ontario_demand_lag_1]`, raw and unscaled, ending
+    at the most recent hour with all three present.
+  - `target_delivery` -- the exact inverse of
+    `src/features/engineering.delivery_timestamp`: given a forecast-origin
+    timestamp and a horizon, returns the target `(delivery_date,
+    delivery_hour)` in IESO's 1-24 hour-ending convention, day-boundary
+    crossings included, so forecasts land in the same shape as the price
+    tables they'll eventually be compared against.
+- **`src/scoring/score_job.py`** -- the job entrypoint. For each horizon,
+  loads the current CHAMPION (never challenger -- an unpromoted model has
+  not earned the right to produce the forecasts this system stands behind),
+  reads its `model_type` run param to decide whether to score it as Random
+  Forest (direct tabular predict) or GRU (load its scalers, build the
+  168-hour window, scale, predict, inverse-scale), and writes one row per
+  scorable horizon to `<gold_schema>.forecasts`. A horizon with no champion
+  yet, not enough history, or an unscoreable old GRU artifact is skipped
+  with a clear printed reason rather than failing the whole run.
+- **New `gold` schema** (`databricks.yml`, `resources/schemas.yml`) --
+  separate from `silver` specifically so a future consumer (Phase 6's public
+  dashboard, or anyone else) never needs read access to internal tables like
+  `promotion_log` or `data_quality_log` to read forecasts.
+- **`score_models` task** added to the existing hourly `hoep_ingestion` job
+  (`resources/ingestion_job.yml`), depending on all four `silver_*` tasks so
+  it always runs after a full ingestion cycle has settled, in its own
+  `scoring_env` (torch/mlflow/scikit-learn/pandas/numpy, mirroring
+  `hoep_training`'s environment for the same reason: scoring a GRU still
+  needs torch installed even though nothing is trained here).
+
+### 11.3 Idempotent writes from the start, directly applying this session's EDA lesson
+
+`gold.forecasts` is written with the same keyed `MERGE` helper
+(`src/silver/merge_job._merge_into`, reused rather than duplicated) that the
+realtime/day-ahead/demand silver tables already use, keyed on
+`(horizon, origin_ts)`, not a plain append. This was a deliberate choice
+made because of what section 10.2 just found: a report with no uniqueness
+enforcement at write time silently accumulates duplicate rows the moment
+anyone reruns the job (which has already happened repeatedly on this
+project, always for debugging). A rerun of `score_models` for an hour
+already scored now overwrites that exact forecast instead of duplicating
+it, rather than leaving a second clean-up EDA for some future phase to
+discover.
+
+### 11.4 What to check
+
+1. `hoep_ingestion`'s next scheduled run should show a fifth task,
+   `score_models`, after all four `silver_*` tasks, in the Databricks UI
+   under **Workflows**.
+2. After that run, check **Catalog → `workspace` → `gold` → `forecasts`**
+   exists. Given the live system has no champion for any horizon yet (per
+   section 9's "What to check" item 3 and the promotion rule itself), the
+   first several runs are expected to log "no champion yet, skipping" for
+   every horizon and write nothing -- this is correct behavior, not a bug,
+   until a future weekly retrain actually promotes something.
+3. Once a horizon does have a champion, confirm `gold.forecasts` gets
+   exactly one new row for that horizon per hour, with `target_date`/
+   `target_hour` landing `horizon` hours after `origin_ts`, and that
+   `model_type` matches whichever model actually won that horizon's last
+   training run.
+4. If a horizon's champion is ever a GRU, watch the job's printed output for
+   "missing an artifact scoring needs" -- expected only for a GRU champion
+   registered before this phase's scaler-persistence fix, and self-resolving
+   at that horizon's next retrain.
