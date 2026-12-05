@@ -904,6 +904,60 @@ directly rather than relying only on documentation, unlike several of the
 Spark Connect bugs above. Ran the full pytest suite (58 passed) and the
 python3.11 compile check again, both clean.
 
+With 9.0.6's fix deployed, `train_models` ran all the way through for the
+first time: all three horizons trained both model types, registered a
+challenger for each, and the task succeeded end to end in 26m30s.
+
+### 9.0.7 A ninth real bug, in promote_job.py this time: the same CANNOT_DETERMINE_TYPE failure, but from scalar None columns instead of empty lists
+
+With `train_models` finally green, `promote_models` ran for the first time
+against real registered challengers and got through the actual promotion
+decision for all three horizons correctly: no champion exists yet for any
+horizon, and no predispatch benchmark could be computed yet either (not
+enough matched hours in the live predispatch history so far, same short-
+history caveat as section 8.6), so all three correctly came back "cannot
+promote without it" -- exactly the behavior Phase 3's spec calls for. It
+then crashed logging those decisions, with `[CANNOT_DETERMINE_TYPE] Some of
+types cannot be determined after inferring.` from
+`spark.createDataFrame([Row(**d) for d in decisions])` in
+`_log_promotion_decisions`.
+
+Root cause: the same Spark Connect local-inference limitation as 9.0.2's
+`_log_quality` bug, but tripped by a different shape of data. There,
+columns were empty lists with no element type to infer; here,
+`champion_version`, `champion_test_rmse`, and `predispatch_benchmark_rmse`
+are plain scalar columns that happen to be `None` for every single decision
+in this batch (no champion exists yet for any horizon, and no horizon's
+predispatch window had matched hours yet), so Spark Connect's local type
+inference has nothing to infer a type from and refuses outright. This would
+have hit the very first successful `promote_models` run on any fresh
+deployment, since there is no champion for any horizon until at least one
+promotion has already happened.
+
+Fixed the same way as 9.0.2: an explicit `StructType` schema
+(`_PROMOTION_LOG_SCHEMA`) covering all fourteen `promotion_log` columns,
+passed to `spark.createDataFrame(..., schema=_PROMOTION_LOG_SCHEMA)`, with
+the three legitimately-nullable columns marked `nullable=True`. While fixing
+this, also found and removed `spark.conf.set("spark.databricks.delta.schema
+.autoMerge.enabled", "true")` immediately after it -- the exact same
+serverless rejection as 9.0.1's Bug 6 in `merge_job.py`
+(`CONFIG_NOT_AVAILABLE.SERVERLESS_DELTA_SCHEMA_AUTO_MERGE_ENABLED`), which
+would have crashed this task on its very next line had the schema fix
+shipped alone. `promotion_log`'s schema never changes between runs (this
+function always writes the same fixed set of columns), so schema
+auto-merge was never actually doing anything here; removed rather than
+replaced with the `MERGE WITH SCHEMA EVOLUTION INTO` workaround, since a
+plain `mode("append")` is both correct and serverless-safe for a table
+whose shape is fixed.
+
+Verified with a standalone local script that builds the exact failure shape
+-- three decisions where `champion_version`, `champion_test_rmse`, and
+`predispatch_benchmark_rmse` are `None` in every row, matching this run's
+real data -- and confirmed `spark.createDataFrame` with the explicit schema
+succeeds and round-trips the data correctly (`None` values preserved,
+`challenger_test_rmse` values correct). Ran the full pytest suite (58
+passed) and the python3.11 compile check again, both clean.
+
 ### 9.1 Bug found before promotion logic could be built on top of it
 
 `src/silver/merge_job.py` documented, back in Phase 1, that the predispatch

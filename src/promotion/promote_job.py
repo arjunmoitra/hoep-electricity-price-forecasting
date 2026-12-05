@@ -32,11 +32,49 @@ import mlflow
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 from pyspark.sql import Row, SparkSession
+from pyspark.sql.types import (
+    BooleanType,
+    DoubleType,
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
 from src.promotion.benchmark import predispatch_benchmark
 from src.promotion.decision import decide_promotion
 
 HORIZONS = (1, 2, 3)
+
+# Found live (PLAN.md Phase 3 section): same CANNOT_DETERMINE_TYPE failure as
+# src/silver/merge_job.py's _QUALITY_LOG_SCHEMA, same root cause (Spark
+# Connect's local type inference can't resolve a column's element type when
+# every sampled value is None), but triggered here by plain nullable scalar
+# columns rather than empty lists -- champion_version/champion_test_rmse are
+# None for every horizon until a champion first exists, and
+# predispatch_benchmark_rmse is None whenever the predispatch window has no
+# matched hours yet (both expected, normal states early in this project's
+# life, not error conditions). Explicit schema sidesteps the inference
+# entirely, same fix pattern as that earlier bug.
+_PROMOTION_LOG_SCHEMA = StructType(
+    [
+        StructField("horizon", IntegerType(), nullable=False),
+        StructField("registered_name", StringType(), nullable=False),
+        StructField("challenger_version", StringType(), nullable=False),
+        StructField("challenger_test_rmse", DoubleType(), nullable=False),
+        StructField("champion_version", StringType(), nullable=True),
+        StructField("champion_test_rmse", DoubleType(), nullable=True),
+        StructField("predispatch_benchmark_rmse", DoubleType(), nullable=True),
+        StructField("predispatch_matched_hours", IntegerType(), nullable=False),
+        StructField("predispatch_unmatched_hours", IntegerType(), nullable=False),
+        StructField("window_start", TimestampType(), nullable=False),
+        StructField("window_end", TimestampType(), nullable=False),
+        StructField("promoted", BooleanType(), nullable=False),
+        StructField("reason", StringType(), nullable=False),
+        StructField("decided_at", TimestampType(), nullable=False),
+    ]
+)
 
 
 def _registered_name(catalog: str, models_schema: str, horizon: int) -> str:
@@ -126,8 +164,14 @@ def _log_promotion_decisions(spark, catalog: str, silver_schema: str, decisions:
         print("[promote_job] no decisions to log (no challengers registered yet)")
         return
     table = f"{catalog}.{silver_schema}.promotion_log"
-    df = spark.createDataFrame([Row(**d) for d in decisions])
-    spark.conf.set("spark.databricks.delta.schema.autoMerge.enabled", "true")
+    df = spark.createDataFrame([Row(**d) for d in decisions], schema=_PROMOTION_LOG_SCHEMA)
+    # Found live (PLAN.md Phase 3 section, same category as src/silver/
+    # merge_job.py's Bug 6): spark.conf.set(...) for Delta schema auto-merge
+    # is rejected outright on serverless compute with
+    # CONFIG_NOT_AVAILABLE.SERVERLESS_DELTA_SCHEMA_AUTO_MERGE_ENABLED, before
+    # the write itself even runs. promotion_log's schema is fixed (this
+    # function always writes the same columns), so auto-merge was never
+    # actually needed here -- a plain append is correct and serverless-safe.
     df.write.format("delta").mode("append").saveAsTable(table)
     print(f"[promote_job] logged {len(decisions)} decisions to {table}")
 
