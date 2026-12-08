@@ -1680,3 +1680,53 @@ values that the page used to show as a dash now show as "n/a".
 Open the dashboard and confirm the heading, the empty state messages, and the champion card
 layout still read correctly. Nothing about what the page shows or when it updates changed, only
 the wording.
+
+---
+
+## 15. Why no champion has been promoted yet, checked live Dec 7
+
+### 15.1 What was checked
+
+This Monday's scheduled `hoep_training` run (Dec 7, 01:30 ET) succeeded, both `train_models`
+and `promote_models` completed, but no horizon was promoted. The `promote_models` log said, for
+all three horizons, "no predispatch benchmark could be computed for this window (no matched
+hours)". Looked into this live rather than assuming it is a bug.
+
+Checked `silver.predispatch_asof` directly. Its `published_at` column, which is really "when our
+own ingestion fetched this file" (see src/promotion/benchmark.py's docstring), starts at
+2026-12-04T22:26 UTC and nowhere earlier, even though the table's `delivery_date` values go back
+to September. So any row describing a delivery date before December 4 carries a `published_at`
+from December 4 or later, which is after its own delivery date, not before it. That is not an
+honest predispatch comparison, it is the backfill tagging old data with today's fetch time, so
+the benchmark correctly refuses to use it rather than quietly giving IESO an unfair advantage.
+
+Checked the old `predispatch_asof_backup_20261204` table too, since if it held genuine older
+`published_at` values this would be recoverable. It does not. Its `published_at` floor is the
+same December 4 date, it is just the pre deduplication copy of the same window, with duplicate
+rows. Nothing was lost, predispatch tracking for this project genuinely only started being
+trustworthy on December 4. Dropped that backup table now that this was confirmed, per the open
+item from Phase 6.
+
+### 15.2 Why this is not a bug
+
+The weekly training job's test window is the most recent 15 percent of all rows in
+`silver.ontario_zonal_price_hourly` (see src/features/splits.py), which right now is roughly the
+last 14 days. This week that window was November 21 to December 5, almost entirely before
+predispatch tracking became trustworthy on December 4. Zero matched hours is the correct, honest
+answer for that window, not a defect in the matching logic.
+
+As real weeks pass, the window keeps sliding forward while its December 4 floor stays fixed, so
+the overlap between the test window and trustworthy predispatch data grows every week. Next
+Monday's run (December 14) should already have partial overlap and a real chance at a computed
+benchmark. By around December 21 the whole test window should sit after December 4, giving full
+coverage. No code change is needed, and changing the test window just to force an earlier
+promotion would mean comparing against IESO over a shorter or cherry picked window, which goes
+against the honesty requirement this benchmark is built around.
+
+### 15.3 What to do meanwhile
+
+Nothing is broken, so nothing needs fixing. If a promotion is wanted sooner for a demo, the
+training job can be triggered manually any day rather than waiting for the Monday schedule, since
+each new day of real ingestion grows the overlap with trustworthy predispatch data. This was not
+done without asking first, since it does not change the outcome, only how soon a possible
+promotion is checked for.
