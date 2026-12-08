@@ -1730,3 +1730,21 @@ training job can be triggered manually any day rather than waiting for the Monda
 each new day of real ingestion grows the overlap with trustworthy predispatch data. This was not
 done without asking first, since it does not change the outcome, only how soon a possible
 promotion is checked for.
+
+### 15.4 Manually triggered Dec 7 evening, confirms the real blocker
+
+Triggered `hoep_training` manually the same evening (run 440673475542755) to see the overlap
+with trustworthy predispatch data a few hours sooner, per Arjun's go ahead. It worked. All three
+horizons now found real matched hours (40, 38, 36) and a real predispatch benchmark RMSE (7.49,
+8.12, 8.27). Section 15's prediction was right, the overlap problem is already starting to clear.
+
+No horizon was promoted anyway, but for a different and more informative reason. The challenger
+models scored 22.6, 26.5 and 28.7 RMSE against a predispatch benchmark of 7.49, 8.12 and 8.27.
+IESO's own predispatch number is still clearly beating our model at every horizon, by a wide
+margin. The blocker now is model quality, not missing data. The matching and benchmark code is
+confirmed working end to end on real numbers.
+
+This points at the actual next thing worth looking at, whenever there is appetite for it, the
+GRU and random forest models themselves, their features, or how much training history they
+have to work with, since the system cannot promote a model that is this far behind the
+benchmark no matter how much predispatch data accumulates.
