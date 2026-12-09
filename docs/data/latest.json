@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-09T05:47:45.396468Z",
+  "generated_at": "2026-12-09T20:59:43.580816Z",
   "champions": [],
   "forecasts": [],
   "accuracy": [],
@@ -1207,7 +1207,82 @@
     {
       "delivery_date": "2026-12-09",
       "delivery_hour": 1,
-      "ontario_zonal_price": 40.11
+      "ontario_zonal_price": 33.76
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 2,
+      "ontario_zonal_price": 32.18
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 3,
+      "ontario_zonal_price": 32.6
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 4,
+      "ontario_zonal_price": 37.21
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 5,
+      "ontario_zonal_price": 40.96
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 6,
+      "ontario_zonal_price": 46.08
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 7,
+      "ontario_zonal_price": 38.78
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 8,
+      "ontario_zonal_price": 45.98
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 9,
+      "ontario_zonal_price": 48.98
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 10,
+      "ontario_zonal_price": 44.57
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 11,
+      "ontario_zonal_price": 35.73
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 12,
+      "ontario_zonal_price": 34.06
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 13,
+      "ontario_zonal_price": 31.2
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 14,
+      "ontario_zonal_price": 31.7
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 15,
+      "ontario_zonal_price": 32.45
+    },
+    {
+      "delivery_date": "2026-12-09",
+      "delivery_hour": 16,
+      "ontario_zonal_price": 30.17
     }
   ]
 }
