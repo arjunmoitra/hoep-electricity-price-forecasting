@@ -1748,3 +1748,34 @@ This points at the actual next thing worth looking at, whenever there is appetit
 GRU and random forest models themselves, their features, or how much training history they
 have to work with, since the system cannot promote a model that is this far behind the
 benchmark no matter how much predispatch data accumulates.
+
+## 16. Dashboard export workflow failing for days, Free Edition quota exhaustion
+
+Arjun flagged that the hourly `export-dashboard.yml` GitHub Action had been failing on every
+run, every time, since December 13. Checked the run logs directly rather than guessing. The
+repo variable and secrets were all correct, the failure was a fresh error inside the script
+itself, at the line that opens a SQL session against the warehouse:
+
+```
+databricks.sql.exc.RequestError: Error during request to server: BAD_REQUEST: Cannot create
+the resource, please try again later.
+```
+
+Checked the Databricks workspace directly. The SQL warehouse itself was fine, it started
+normally from the UI within seconds. So this is not a broken warehouse, a stale ID, or a
+regression of the earlier HTTP path fix. It is Databricks Free Edition's daily compute quota
+for the one SQL warehouse every Free Edition account gets. Once an account's shared daily quota
+for that warehouse is used up, new session requests get refused with this exact error until the
+quota resets, no matter how the request is made.
+
+The likely cause is the combined schedule load. `hoep_ingestion` runs every hour, and the
+dashboard export was also running every hour, so the workspace was opening or waking that one
+warehouse on two separate hourly schedules around the clock, every day, with no rest period.
+That is enough to exhaust a free daily quota well before the day is over.
+
+Dialed the export workflow back from hourly to every three hours (`cron: "20 */3 * * *"`).
+A portfolio dashboard does not need hourly freshness, and this cuts its share of the daily
+warehouse-session quota by two thirds, leaving more of it for ingestion, training and
+monitoring, which matter more. Also pointed Arjun at the "Verify identity" (LinkedIn) option in
+the Databricks workspace, which Databricks says can raise some Free Edition limits, as an
+optional thing he can do on his own to possibly raise the daily headroom further.
