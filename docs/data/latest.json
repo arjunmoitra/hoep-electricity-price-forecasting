@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-21T00:31:05.194848Z",
+  "generated_at": "2026-12-21T10:52:58.831797Z",
   "champions": [],
   "forecasts": [],
   "accuracy": [],
@@ -1182,7 +1182,57 @@
     {
       "delivery_date": "2026-12-20",
       "delivery_hour": 20,
-      "ontario_zonal_price": 33.38
+      "ontario_zonal_price": 32.58
+    },
+    {
+      "delivery_date": "2026-12-20",
+      "delivery_hour": 21,
+      "ontario_zonal_price": 30.2
+    },
+    {
+      "delivery_date": "2026-12-20",
+      "delivery_hour": 22,
+      "ontario_zonal_price": 34.1
+    },
+    {
+      "delivery_date": "2026-12-20",
+      "delivery_hour": 23,
+      "ontario_zonal_price": 36.68
+    },
+    {
+      "delivery_date": "2026-12-20",
+      "delivery_hour": 24,
+      "ontario_zonal_price": 32.24
+    },
+    {
+      "delivery_date": "2026-12-21",
+      "delivery_hour": 1,
+      "ontario_zonal_price": 29.01
+    },
+    {
+      "delivery_date": "2026-12-21",
+      "delivery_hour": 2,
+      "ontario_zonal_price": 21.86
+    },
+    {
+      "delivery_date": "2026-12-21",
+      "delivery_hour": 3,
+      "ontario_zonal_price": 21.23
+    },
+    {
+      "delivery_date": "2026-12-21",
+      "delivery_hour": 4,
+      "ontario_zonal_price": 22.53
+    },
+    {
+      "delivery_date": "2026-12-21",
+      "delivery_hour": 5,
+      "ontario_zonal_price": 23.26
+    },
+    {
+      "delivery_date": "2026-12-21",
+      "delivery_hour": 6,
+      "ontario_zonal_price": 20.13
     }
   ]
 }
